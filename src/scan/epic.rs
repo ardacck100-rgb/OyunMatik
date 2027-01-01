@@ -3,8 +3,11 @@
 //! Her kurulum için `Data\Manifests` klasöründe JSON içerikli bir `.item`
 //! dosyası bulunur.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -14,7 +17,14 @@ use crate::db::Source;
 
 pub fn scan() -> SourceScan {
     match find_data_dir() {
-        Some(data) => scan_manifests(&data.join("Manifests")),
+        Some(data) => {
+            let mut scan = scan_manifests(&data.join("Manifests"));
+            let covers = catalog_covers(&data.join("Catalog\\catcache.bin"));
+            for game in &mut scan.games {
+                game.cover_url = covers.get(&game.source_id).cloned();
+            }
+            scan
+        }
         None => SourceScan::launcher_missing(Source::Epic),
     }
 }
@@ -102,7 +112,35 @@ fn read_manifest(file: &Path) -> Result<Option<FoundGame>, String> {
         launch_uri: format!("com.epicgames.launcher://apps/{app}?action=launch&silent=true"),
         size_bytes: json["InstallSize"].as_u64().filter(|size| *size > 0),
         cover_path: None,
+        cover_url: None,
     }))
+}
+
+/// Epic'in katalog önbelleğindeki dikey kapak adresleri, `AppName`'e göre.
+/// Dosya, base64 ile yazılmış bir JSON listesidir. Kapak olmadan da oyun
+/// listelenebildiği için okunamaması sorun sayılmaz.
+fn catalog_covers(file: &Path) -> HashMap<String, String> {
+    let items = std::fs::read(file)
+        .ok()
+        .and_then(|bytes| BASE64_STANDARD.decode(bytes.trim_ascii()).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let mut covers = HashMap::new();
+    for item in items.iter().filter_map(Value::as_array).flatten() {
+        let image = |kind: &str| {
+            let mut images = item["keyImages"].as_array()?.iter();
+            let url = images.find(|image| image["type"] == kind)?["url"].as_str()?;
+            url.starts_with("https://").then(|| url.replace(' ', "%20"))
+        };
+        let Some(url) = image("DieselGameBoxTall").or_else(|| image("OfferImageTall")) else {
+            continue;
+        };
+        for release in item["releaseInfo"].as_array().into_iter().flatten() {
+            if let Some(app) = release["appId"].as_str() {
+                covers.insert(app.to_owned(), url.clone());
+            }
+        }
+    }
+    covers
 }
 
 fn percent_encode(text: &str) -> String {
@@ -121,6 +159,23 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn reads_cover_addresses_from_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("catcache.bin");
+        assert!(catalog_covers(&file).is_empty());
+        let items = json!([
+            {"id": "1", "releaseInfo": [{"appId": "abc123"}], "keyImages": [
+                {"type": "DieselGameBox", "url": "https://x/yatay.jpg"},
+                {"type": "DieselGameBoxTall", "url": "https://x/dikey kapak.jpg"}]},
+            {"id": "2", "releaseInfo": [{"appId": "yok"}], "keyImages": []}
+        ]);
+        fs::write(&file, BASE64_STANDARD.encode(items.to_string())).unwrap();
+        let covers = catalog_covers(&file);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers["abc123"], "https://x/dikey%20kapak.jpg");
+    }
 
     #[test]
     fn lists_games_but_not_addons_engines_or_partial_installs() {

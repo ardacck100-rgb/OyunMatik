@@ -163,6 +163,7 @@ fn read_manifest(root: &Path, steamapps: &Path, file: &Path) -> Result<Option<Fo
             .and_then(|size| size.parse().ok())
             .filter(|size| *size > 0),
         cover_path: find_cover(root, app_id),
+        cover_url: None,
     }))
 }
 

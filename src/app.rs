@@ -11,6 +11,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 
+use crate::artwork;
 use crate::autostart;
 use crate::backup::Snapshot;
 use crate::covers::{self, Covers};
@@ -42,6 +43,7 @@ pub struct Databases {
     pub ui: Db,
     pub backups: Db,
     pub prices: Db,
+    pub covers: Db,
 }
 
 /// Alt çubuktaki ileti. Hatalar kullanıcı kapatana kadar kalır.
@@ -60,6 +62,8 @@ pub struct App {
     launchers: Vec<LauncherState>,
     library: LibraryView,
     covers: Covers,
+    /// Yazıldığında eksik kapaklar indirilir.
+    cover_fetcher: Sender<()>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     scan: Option<Receiver<Vec<SourceScan>>>,
@@ -133,6 +137,12 @@ impl App {
             instance.on_show_request(move || events.send(Event::ShowWindow));
         }
 
+        let cover_fetcher = {
+            let events = events.clone();
+            artwork::start(databases.covers, covers_dir(&data_dir), move || {
+                events.send(Event::CoverFetched);
+            })
+        };
         let price_checks = {
             let events = events.clone();
             prices::start(databases.prices, move |update| {
@@ -165,6 +175,7 @@ impl App {
             launchers: Vec::new(),
             library: LibraryView::new(),
             covers: Covers::new(ctx),
+            cover_fetcher,
             dialog: None,
             notice: None,
             scan: None,
@@ -262,6 +273,7 @@ impl App {
         match self.db.apply_scans(&scans) {
             Ok(summary) => {
                 self.reload();
+                self.fetch_covers();
                 if self.quiet_scan {
                     if summary != SyncSummary::default() {
                         self.info(summary_text(summary));
@@ -279,6 +291,11 @@ impl App {
             }
             Err(error) => self.error(error.to_string()),
         }
+    }
+
+    fn fetch_covers(&self) {
+        // İş parçacığı uygulama kapanana kadar yaşar.
+        let _ = self.cover_fetcher.send(());
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -339,6 +356,7 @@ impl App {
                 }
             }
             Event::Prices(update) => self.handle_prices(update),
+            Event::CoverFetched => self.reload(),
             Event::AutoScan => self.start_scan(ctx, true),
             Event::Info(text) => self.info(text),
             Event::Error(text) => self.error(text),
@@ -716,7 +734,7 @@ impl App {
     }
 
     fn covers_dir(&self) -> PathBuf {
-        self.data_dir.join("kapaklar")
+        covers_dir(&self.data_dir)
     }
 
     fn pick_cover(&mut self, id: i64, frame: &eframe::Frame) {
@@ -782,6 +800,7 @@ impl App {
                     Ok(id) => {
                         self.dialog = None;
                         self.reload();
+                        self.fetch_covers();
                         self.library.reveal(id);
                         self.info(format!("{} kaydedildi", game.name));
                     }
@@ -808,10 +827,13 @@ impl App {
     }
 
     fn remove_game(&mut self, id: i64) {
-        let cover = self.custom_cover(id);
+        let game = self.games.iter().find(|game| game.id == id);
+        let covers = game.map(|game| [game.custom_cover.clone(), game.fetched_cover.clone()]);
         let result = self.db.delete_manual(id);
         if result.is_ok() {
-            self.discard_cover(cover);
+            for cover in covers.into_iter().flatten() {
+                self.discard_cover(cover);
+            }
         }
         self.finish(result);
     }
@@ -841,6 +863,10 @@ impl App {
             self.notice = None;
         }
     }
+}
+
+fn covers_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("kapaklar")
 }
 
 fn target_notification(reached: &[Reached]) -> (String, String) {

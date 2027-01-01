@@ -1973,6 +1973,7 @@ dependencies = [
 name = "oyun-merkezi"
 version = "0.3.0"
 dependencies = [
+ "base64",
  "chrono",
  "eframe",
  "image",

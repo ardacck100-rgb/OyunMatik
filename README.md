@@ -31,6 +31,10 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 
 - Oyunlar açılışta ve sonra 10 dakikada bir taranır; `F5` hemen tarar, `Ctrl+F` arama kutusuna gider.
 - Kutuya bir kez tıklamak oyunu seçer, çift tıklamak başlatır.
+- Kapağı olmayan oyunların kapağı kendiliğinden indirilir: Steam oyunlarında Steam'den, Epic
+  oyunlarında Epic'in katalogundaki adresten. Epic'te bulunamayanlar ve elle eklenenler Steam
+  mağazasında adıyla aranır, yani oyunun adı Steam'e gönderilir; "Remastered" gibi sürüm
+  ekleri dışında aynı ad aranır. "Kapağı değiştir" ile seçtiğiniz görsel her zaman önceliklidir.
 - Diskten kaldırılan mağaza oyunları silinmez, "Kurulu olmayanlar" listesine geçer.
 - Pencereyi kapatmak uygulamayı tepsiye indirir. Çıkmak için tepsi simgesine sağ tıklayın.
 - Ayarlar'daki "Windows açılınca başlat" seçeneği uygulamayı pencere açmadan tepside başlatır.
@@ -59,7 +63,7 @@ Fiyat verileri [IsThereAnyDeal](https://isthereanydeal.com)'den alınır; bu pro
 değildir.
 
 Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`)
-ve seçtiğiniz kapakların kopyaları (`kapaklar`).
+ve seçtiğiniz ya da indirilen kapaklar (`kapaklar`).
 
 ## Lisans notu
 

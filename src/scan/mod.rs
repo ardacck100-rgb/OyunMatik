@@ -18,6 +18,8 @@ pub struct FoundGame {
     pub launch_uri: String,
     pub size_bytes: Option<u64>,
     pub cover_path: Option<PathBuf>,
+    /// Kapak bilgisayarda değilse indirileceği adres.
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug)]

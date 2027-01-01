@@ -52,9 +52,10 @@ pub struct Game {
     pub launch_args: String,
     pub launch_uri: Option<String>,
     pub size_bytes: Option<u64>,
-    /// Kullanıcının seçtiği kapak, yoksa mağazanın kapağı.
+    /// Kullanıcının seçtiği, yoksa mağazanın, o da yoksa indirilen kapak.
     pub cover: Option<PathBuf>,
     pub custom_cover: Option<PathBuf>,
+    pub fetched_cover: Option<PathBuf>,
     pub installed: bool,
     pub hidden: bool,
     /// Yedeklenecek kayıt klasörü; seçilmediyse yedek alınmaz.
@@ -108,6 +109,19 @@ pub struct Backup {
     pub file_count: u64,
     pub fingerprint: String,
 }
+
+/// Hiç kapağı olmayan, kapağı indirilecek oyun.
+#[derive(Debug)]
+pub struct MissingCover {
+    pub id: i64,
+    pub source: Source,
+    pub source_id: String,
+    pub name: String,
+    pub cover_url: Option<String>,
+}
+
+/// Kapağı bulunamayan oyun için yeniden aramadan önceki bekleme.
+const COVER_RETRY_SECONDS: i64 = 7 * 24 * 3600;
 
 /// İstek listesindeki oyun ve son bilinen fiyatları.
 #[derive(Debug, Clone)]
@@ -240,6 +254,12 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX deals_by_wish ON deals (wish_id);
 ",
+    "
+    -- Mağazanın verdiği kapak adresi ve internetten indirilen kapak
+    ALTER TABLE games ADD COLUMN cover_url TEXT;
+    ALTER TABLE games ADD COLUMN fetched_cover TEXT;
+    ALTER TABLE games ADD COLUMN cover_tried_at INTEGER;
+",
 ];
 
 pub struct Db {
@@ -273,7 +293,8 @@ impl Db {
     pub fn games(&self) -> Result<Vec<Game>> {
         let mut statement = self.conn.prepare(
             "SELECT id, source, name, install_dir, exe_path, launch_args, launch_uri,
-                    size_bytes, store_cover, custom_cover, installed, hidden, save_dir
+                    size_bytes, store_cover, custom_cover, installed, hidden, save_dir,
+                    fetched_cover
              FROM games",
         )?;
         let games = statement
@@ -293,12 +314,14 @@ impl Db {
             for game in &scan.games {
                 tx.execute(
                     "INSERT INTO games (source, source_id, name, install_dir, exe_path,
-                                        launch_uri, size_bytes, store_cover, added_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                        launch_uri, size_bytes, store_cover, added_at,
+                                        cover_url)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT (source, source_id) DO UPDATE SET
                         name = excluded.name, install_dir = excluded.install_dir,
                         exe_path = excluded.exe_path, launch_uri = excluded.launch_uri,
                         size_bytes = excluded.size_bytes, store_cover = excluded.store_cover,
+                        cover_url = excluded.cover_url,
                         installed = 1",
                     params![
                         source,
@@ -310,6 +333,7 @@ impl Db {
                         game.size_bytes.map(|size| size as i64),
                         game.cover_path.as_deref().map(path_text),
                         now(),
+                        game.cover_url,
                     ],
                 )?;
                 if !before.contains(&game.source_id) {
@@ -354,7 +378,10 @@ impl Db {
         self.conn
             .execute(
                 "UPDATE games SET source_id = ?2, name = ?3, install_dir = ?4, exe_path = ?5,
-                                  launch_args = ?6
+                                  launch_args = ?6,
+                                  -- Adı değişen oyunun kapağı yeniden aranır
+                                  fetched_cover = iif(name = ?3, fetched_cover, NULL),
+                                  cover_tried_at = iif(name = ?3, cover_tried_at, NULL)
                  WHERE id = ?1 AND source = 'manual'",
                 params![
                     id,
@@ -597,6 +624,38 @@ impl Db {
         Ok(())
     }
 
+    pub fn missing_covers(&self) -> Result<Vec<MissingCover>> {
+        let games = self
+            .conn
+            .prepare(
+                "SELECT id, source, source_id, name, cover_url FROM games
+                 WHERE custom_cover IS NULL AND store_cover IS NULL AND fetched_cover IS NULL
+                   AND hidden = 0
+                   AND (cover_tried_at IS NULL OR abs(?1 - cover_tried_at) >= ?2)
+                 ORDER BY id",
+            )?
+            .query_map([now(), COVER_RETRY_SECONDS], |row| {
+                Ok(MissingCover {
+                    id: row.get(0)?,
+                    source: Source::from_key(&row.get::<_, String>(1)?),
+                    source_id: row.get(2)?,
+                    name: row.get(3)?,
+                    cover_url: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(games)
+    }
+
+    /// `None`: arandı ama bulunamadı.
+    pub fn set_fetched_cover(&self, id: i64, cover: Option<&Path>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE games SET fetched_cover = ?2, cover_tried_at = ?3 WHERE id = ?1",
+            params![id, cover.map(path_text), now()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_custom_cover(&self, id: i64, cover: Option<&Path>) -> Result<()> {
         self.conn.execute(
             "UPDATE games SET custom_cover = ?2 WHERE id = ?1",
@@ -613,6 +672,7 @@ fn read_game(row: &Row<'_>) -> rusqlite::Result<Game> {
     let source = Source::from_key(&row.get::<_, String>(1)?);
     let exe_path = path(4)?;
     let custom_cover = path(9)?;
+    let fetched_cover = path(13)?;
     Ok(Game {
         id: row.get(0)?,
         source,
@@ -621,8 +681,9 @@ fn read_game(row: &Row<'_>) -> rusqlite::Result<Game> {
         launch_args: row.get(5)?,
         launch_uri: row.get(6)?,
         size_bytes: row.get::<_, Option<i64>>(7)?.map(|size| size as u64),
-        cover: custom_cover.clone().or(path(8)?),
+        cover: custom_cover.clone().or(path(8)?).or(fetched_cover.clone()),
         custom_cover,
+        fetched_cover,
         // Elle eklenen oyunu tarayıcı izlemez; dosyası duruyor mu diye bakılır.
         installed: match source {
             Source::Manual => exe_path.as_deref().is_some_and(Path::is_file),
@@ -688,6 +749,7 @@ mod tests {
                     launch_uri: format!("steam://rungameid/{id}"),
                     size_bytes: Some(5),
                     cover_path: None,
+                    cover_url: None,
                 })
                 .collect(),
             warnings: vec![],
@@ -778,6 +840,28 @@ mod tests {
         );
         assert!(db.mark_once("ipucu").unwrap());
         assert!(!db.mark_once("ipucu").unwrap());
+    }
+
+    #[test]
+    fn fetches_covers_only_where_missing() {
+        let mut db = memory();
+        db.apply_scans(&[scan(&["1", "2"], true)]).unwrap();
+        let missing = db.missing_covers().unwrap();
+        assert_eq!(missing.len(), 2);
+        db.set_fetched_cover(missing[0].id, Some(Path::new("i.png")))
+            .unwrap();
+        db.set_fetched_cover(missing[1].id, None).unwrap();
+        assert!(db.missing_covers().unwrap().is_empty());
+
+        let cover = |db: &Db| {
+            let games = db.games().unwrap();
+            let game = games.iter().find(|game| game.id == missing[0].id).unwrap();
+            game.cover.clone().unwrap()
+        };
+        assert_eq!(cover(&db), Path::new("i.png"));
+        db.set_custom_cover(missing[0].id, Some(Path::new("k.png")))
+            .unwrap();
+        assert_eq!(cover(&db), Path::new("k.png"));
     }
 
     #[test]

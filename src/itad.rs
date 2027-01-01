@@ -5,12 +5,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::Duration;
 
 use serde_json::Value;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::http;
 use crate::money::{LIRA, Money};
 
 const BASE_URL: &str = "https://api.isthereanydeal.com";
@@ -101,20 +100,10 @@ impl Client {
     }
 
     fn with_base_url(base_url: String) -> Self {
-        // Sertifikaları Windows doğrular; böylece bağlantıyı denetleyen
-        // virüs programlarının yüklediği kök sertifikalar da tanınır.
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .user_agent("OyunMerkezi")
-            .http_status_as_error(false)
-            .build()
-            .into();
-        Self { agent, base_url }
+        Self {
+            agent: http::agent(),
+            base_url,
+        }
     }
 
     pub fn search(&self, key: &str, title: &str) -> Result<Vec<SearchHit>> {

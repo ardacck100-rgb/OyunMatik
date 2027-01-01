@@ -13,6 +13,8 @@ pub enum Event {
     Running(HashSet<i64>),
     Backup(Progress),
     Prices(Update),
+    /// Eksik bir kapak indirildi.
+    CoverFetched,
     /// Kurulu oyunları sessizce yeniden tarama zamanı geldi.
     AutoScan,
     Info(String),

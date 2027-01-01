@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod artwork;
 mod autostart;
 mod backup;
 mod covers;
 mod db;
 mod events;
 mod folders;
+mod http;
 mod instance;
 mod itad;
 mod launch;
@@ -49,6 +51,7 @@ fn run() -> Result<(), String> {
         ui: open_db()?,
         backups: open_db()?,
         prices: open_db()?,
+        covers: open_db()?,
     };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| e.to_string())?;
