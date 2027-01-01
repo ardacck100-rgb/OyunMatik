@@ -11,6 +11,7 @@ use super::library::{Action, Input, paint_box};
 use super::theme;
 use crate::db::{Backup, Game, Source};
 use crate::images::Images;
+use crate::platform;
 use crate::save_finder::{Search, Suggestion};
 use crate::text::{format_date, format_duration, format_size};
 use crate::worker::KEPT_AUTO_BACKUPS;
@@ -130,11 +131,9 @@ fn saves(ui: &mut Ui, game: &Game, input: &Input<'_>, running: bool, action: &mu
                 "Kayıt klasörünü seçerseniz oyun her kapandığında kayıtlarınızın tarihli bir yedeği alınır.",
             );
             ui.label(
-                RichText::new(
-                    "Çoğu oyun kayıtlarını Belgeler\\My Games, Kayıtlı Oyunlar ya da AppData içinde tutar.",
-                )
-                .small()
-                .color(theme::MUTED),
+                RichText::new(platform::SAVE_PLACES)
+                    .small()
+                    .color(theme::MUTED),
             );
             ui.add_space(4.0);
             find_saves(ui, game, input, running, action);

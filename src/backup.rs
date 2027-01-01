@@ -162,9 +162,20 @@ fn copy_files(list: &Snapshot, source: &Path, target: &Path) -> Result<(), Strin
     for file in &list.files {
         let (from, to) = (source.join(&file.path), target.join(&file.path));
         make_writable(&to);
-        fs::copy(&from, &to).map_err(|e| failed("kopyalanamadı", &from, &e))?;
+        fs::copy(&from, &to)
+            .and_then(|_| keep_time(&to, file.modified))
+            .map_err(|e| failed("kopyalanamadı", &from, &e))?;
     }
     Ok(())
+}
+
+/// Windows kopyaya asıl dosyanın tarihini verir, diğer sistemler vermez. Oyunlar
+/// kayıtları tarihe göre sıralar; yedeğin değişip değişmediği de tarihten anlaşılır.
+fn keep_time(copy: &Path, modified: Option<SystemTime>) -> std::io::Result<()> {
+    match modified {
+        Some(time) if cfg!(unix) => fs::File::open(copy)?.set_modified(time),
+        _ => Ok(()),
+    }
 }
 
 /// Salt okunur dosyanın üzerine yazılamaz; kopya zaten kendi özniteliğini getirir.
@@ -223,7 +234,7 @@ fn remove_partials(game_dir: &Path) {
     }
 }
 
-/// Oyun adından, Windows'ta geçerli bir klasör adı.
+/// Oyun adından, her sistemde geçerli bir klasör adı.
 pub fn folder_name(game: &str, id: i64) -> String {
     let clean: String = game
         .chars()
@@ -253,7 +264,7 @@ mod tests {
             .iter()
             .map(|f| {
                 let text = fs::read_to_string(root.join(&f.path)).unwrap();
-                (f.path.to_string_lossy().into_owned(), text)
+                (f.path.to_string_lossy().replace('\\', "/"), text)
             })
             .collect()
     }
@@ -263,9 +274,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (saves, store) = (temp.path().join("Kayıt"), temp.path().join("yedekler"));
         write(&saves, "ilerleme.sav", "bölüm 1");
-        write(&saves, "Profil\\ayar.ini", "ses=5");
+        write(&saves, "Profil/ayar.ini", "ses=5");
         fs::create_dir(saves.join("boş")).unwrap();
-        write(&store, "eski.yarim\\x", "yarım kalmış");
+        write(&store, "eski.yarim/x", "yarım kalmış");
 
         let (path, snapshot) = create(&saves, &store, "2027").unwrap();
         assert_eq!(snapshot.file_count(), 2);
@@ -277,10 +288,10 @@ mod tests {
 
         // Dosya değişti, biri eklendi, klasör adı ve türü değişti, biri salt okunur.
         write(&saves, "ilerleme.sav", "bozuk");
-        write(&saves, "Yeni\\iki\\ek.sav", "fazla");
+        write(&saves, "Yeni/iki/ek.sav", "fazla");
         fs::remove_dir_all(saves.join("Profil")).unwrap();
         write(&saves, "profil", "artık dosya");
-        for file in ["ilerleme.sav", "Yeni\\iki\\ek.sav"] {
+        for file in ["ilerleme.sav", "Yeni/iki/ek.sav"] {
             let mut permissions = fs::metadata(saves.join(file)).unwrap().permissions();
             permissions.set_readonly(true);
             fs::set_permissions(saves.join(file), permissions).unwrap();
@@ -297,12 +308,12 @@ mod tests {
     fn restore_handles_names_differing_only_in_case() {
         let temp = tempfile::tempdir().unwrap();
         let (saves, store) = (temp.path().join("k"), temp.path().join("y"));
-        write(&saves, "Slot\\Save.dat", "eski");
+        write(&saves, "Slot/Save.dat", "eski");
         let (path, _) = create(&saves, &store, "a").unwrap();
         fs::remove_dir_all(&saves).unwrap();
-        write(&saves, "slot\\save.dat", "yeni");
+        write(&saves, "slot/save.dat", "yeni");
         restore(&path, &saves).unwrap();
-        assert_eq!(contents(&saves), [("Slot\\Save.dat".into(), "eski".into())]);
+        assert_eq!(contents(&saves), [("Slot/Save.dat".into(), "eski".into())]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Her gönderimde Windows'ta testleri çalıştırır ve programı derler.
+# Her gönderimde Windows'ta ve Linux'ta testleri çalıştırır ve programı derler.
 # "v1.2.3" biçiminde bir etiket gönderilince programı sürüm olarak yayımlar.
 name: Derleme ve yayın
 
@@ -35,9 +35,40 @@ jobs:
           path: OyunMerkezi.exe
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-latest
+    # Program, derlendiği sistemden daha eski sistemlerde açılmaz; bu yüzden
+    # yaygın olarak kullanılan eski bir sürümde derlenir.
+    container: ubuntu:22.04
+    timeout-minutes: 40
+    steps:
+      - name: Gerekli paketler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git squashfs-tools
+      - uses: actions/checkout@v5
+      - name: Rust
+        run: |
+          curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Testler
+        run: cargo test --locked
+      - name: İnternet bağlantısı testleri
+        run: cargo test --locked -- --ignored
+      - name: Programı derle
+        run: cargo build --release --locked
+      - name: AppImage oluştur
+        run: linux/appimage.sh target/release/oyun-merkezi OyunMerkezi-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OyunMerkezi-Linux
+          path: OyunMerkezi-x86_64.AppImage
+          if-no-files-found: error
+
   yayimla:
     if: github.ref_type == 'tag'
-    needs: derle
+    needs: [derle, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -45,20 +76,21 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
-          name: OyunMerkezi
+          merge-multiple: true
       - name: Sürümü yayımla
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           baslik="Oyun Merkezi ${TAG#v}"
+          dosyalar="OyunMerkezi.exe OyunMerkezi-x86_64.AppImage"
           if gh release view "$TAG" > /dev/null 2>&1; then
             # Sürüm GitHub sayfasından "ön sürüm" olarak açıldı. Programlar ön
             # sürümü görmez; dosya eklendikten sonra asıl sürüme çevrilir.
-            gh release upload "$TAG" OyunMerkezi.exe --clobber
+            gh release upload "$TAG" $dosyalar --clobber
             gh release edit "$TAG" --title "$baslik" --notes-file SURUM_NOTLARI.md \
               --prerelease=false --latest
           else
-            gh release create "$TAG" OyunMerkezi.exe --verify-tag \
+            gh release create "$TAG" $dosyalar --verify-tag \
               --title "$baslik" --notes-file SURUM_NOTLARI.md
           fi

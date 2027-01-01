@@ -24,6 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::w;
 
+use crate::platform::TrayEvent;
+
 const ICON_ID: u32 = 1;
 /// winresource'un uygulama ikonuna verdiği kaynak numarası.
 const ICON_RESOURCE: usize = 1;
@@ -33,13 +35,6 @@ const ADD_ATTEMPTS: u32 = 10;
 const ADD_RETRY_DELAY: Duration = Duration::from_millis(500);
 const MENU_SHOW: usize = 1;
 const MENU_QUIT: usize = 2;
-
-#[derive(Clone, Copy)]
-pub enum TrayEvent {
-    Show,
-    NotificationClicked,
-    Quit,
-}
 
 struct State {
     on_event: Box<dyn Fn(TrayEvent)>,
@@ -57,9 +52,11 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// Simge eklenemezse `None` döner; o zaman pencere gizlenmemelidir, yoksa
-    /// kullanıcı uygulamaya bir daha ulaşamaz.
-    pub fn start(on_event: impl Fn(TrayEvent) + Send + 'static) -> Option<Self> {
+    /// Simge eklenemezse `None` döner.
+    pub fn start(
+        _at_login: bool,
+        on_event: impl Fn(TrayEvent) + Send + Sync + 'static,
+    ) -> Option<Self> {
         let (ready, window) = channel();
         let thread = thread::spawn(move || {
             let window = create(Box::new(on_event));
@@ -72,6 +69,12 @@ impl Tray {
             window: window.recv().ok()??,
             thread: Some(thread),
         })
+    }
+
+    /// Simge yoksa pencere gizlenmemelidir, yoksa kullanıcı uygulamaya bir
+    /// daha ulaşamaz.
+    pub fn has_icon(&self) -> bool {
+        true
     }
 
     pub fn notify(&self, title: &str, text: &str) {

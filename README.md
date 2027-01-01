@@ -1,11 +1,11 @@
 # Oyun Merkezi
 
-Windows için oyun kütüphanesi. Steam ve Epic Games'teki oyunlarınızı tek rafta toplar, kayıtlarınızı
+Windows ve Linux için oyun kütüphanesi. Steam ve Epic Games'teki oyunlarınızı tek rafta toplar, kayıtlarınızı
 yedekler, ne kadar oynadığınızı tutar ve istek listenizdeki indirimleri haber verir. Arayüzü
 Türkçedir.
 
-**[Son sürümü indir](https://github.com/ardacck100-rgb/OyunMatik/releases/latest)** (`OyunMerkezi.exe`,
-Windows 64 bit)
+**[Son sürümü indir](https://github.com/ardacck100-rgb/OyunMatik/releases/latest)** (Windows için
+`OyunMerkezi.exe`, Linux için `OyunMerkezi-x86_64.AppImage`; 64 bit)
 
 ![Kütüphane ekranı: oyun kapakları ve seçili oyunun günlüğü](docs/kutuphane.png)
 
@@ -22,15 +22,29 @@ Windows 64 bit)
 
 ## Kurulum
 
+### Windows
+
 1. `OyunMerkezi.exe` dosyasını indirip Belgeler gibi bir klasöre koyun. `Program Files` içine
    koyarsanız program kendini güncelleyemez.
 2. Dosyayı açın. Ayrı bir kurulum yoktur.
 3. Dosya imzasız olduğu için Windows uyarı gösterebilir: "Ek bilgi"ye, ardından "Yine de çalıştır"a
    basın.
 
+### Linux
+
+1. `OyunMerkezi-x86_64.AppImage` dosyasını indirip ev klasörünüzde bir yere koyun.
+2. Dosyaya sağ tıklayıp özelliklerinden program olarak çalıştırılmasına izin verin ya da terminalde
+   `chmod +x OyunMerkezi-x86_64.AppImage` yazın. Sonra dosyayı açın.
+
+Ubuntu 22.04 ve ondan yeni sistemlerde çalışır. Pencere, Wayland masaüstlerinde de XWayland ile
+açılır. Tepsi simgesi olmayan masaüstlerinde (örneğin AppIndicator eklentisi kurulu olmayan GNOME)
+pencereyi kapatmak programı da kapatır.
+
+### Açık kalması
+
 Pencereyi kapatınca program tepside çalışmaya devam eder; süreyi kaydetmesi ve yedek alması için açık
 kalması gerekir. Çıkmak için tepsi simgesine sağ tıklayın. Ayarlar'daki "Windows açılınca başlat"
-seçeneği programı her açılışta tepside başlatır.
+(Linux'ta "Oturum açılınca başlat") seçeneği programı her açılışta tepside başlatır.
 
 ## Kullanım
 
@@ -45,6 +59,10 @@ seçeneği programı her açılışta tepside başlatır.
 **Kendi launcher'ı olan oyunlar:** "Oyun ekle"ye basıp launcher'ın `.exe` dosyasını seçin. Oyun başka
 bir klasörde kuruluysa "Oyunun klasörü"nü de seçin. Süre o zaman yalnızca oyun açıkken işler, açık
 kalan launcher sayılmaz.
+
+**Linux'ta:** Epic oyunları [Heroic Games Launcher](https://heroicgameslauncher.com) ile kurulduysa
+bulunur ve Heroic ile açılır. Elle eklediğiniz `.exe` dosyaları Wine ile çalıştırılır; Wine'ın kurulu
+olması gerekir. Proton oyunlarının kayıtları da aranır.
 
 ### Kayıt yedekleri
 
@@ -68,8 +86,8 @@ kalan launcher sayılmaz.
 
 - Bir dakikadan kısa açılışlar ve bilgisayarın uykuda geçirdiği süre sayılmaz. Steam'deki eski
   süreler aktarılmaz.
-- Ekran görüntüsünü dosyadan seçebilir, pencereye sürükleyebilir ya da `Win+Shift+S` ile alıp `Ctrl+V`
-  ile yapıştırabilirsiniz. Program görüntünün kopyasını saklar.
+- Ekran görüntüsünü dosyadan seçebilir, pencereye sürükleyebilir ya da sistemin ekran görüntüsü aracıyla
+  panoya alıp `Ctrl+V` ile yapıştırabilirsiniz. Program görüntünün kopyasını saklar.
 - Gece yarısını geçen oturum, başladığı güne yazılır.
 
 ### İndirim takibi
@@ -88,7 +106,8 @@ onaylamadan hiçbir şey indirilmez. İnen dosya GitHub'dakiyle birebir aynı de
 
 ## Verileriniz
 
-Her şey bilgisayarınızda, `%LOCALAPPDATA%\OyunMerkezi` klasöründe durur:
+Her şey bilgisayarınızda durur: Windows'ta `%LOCALAPPDATA%\OyunMerkezi`, Linux'ta
+`~/.local/share/OyunMerkezi` klasöründe.
 
 | Ad | İçinde ne var? |
 |---|---|
@@ -109,27 +128,28 @@ Program yalnızca şu yerlere bağlanır:
 
 Rust, egui/eframe ve SQLite ile yazılmıştır.
 
-1. [Rust](https://rustup.rs)'ı kurun. Kurulum sırasında istenen Visual Studio C++ Build Tools ve
-   Windows SDK gereklidir.
-2. Proje klasöründe `cargo run --release` çalıştırın. Program
-   `target\release\oyun-merkezi.exe` olarak oluşur.
+1. [Rust](https://rustup.rs)'ı kurun. Windows'ta kurulum sırasında istenen Visual Studio C++ Build
+   Tools ve Windows SDK, Linux'ta bir C derleyicisi (`build-essential`) ve `cmake` gereklidir.
+2. Proje klasöründe `cargo run --release` çalıştırın. Program `target/release` klasöründe oluşur.
 
 Testler için `cargo test`, internet gerektirenler için `cargo test -- --ignored` kullanın. Linux'ta
-`mingw-w64` ve `x86_64-pc-windows-gnu` hedefiyle derlenebilir:
+AppImage'ı `linux/appimage.sh target/release/oyun-merkezi OyunMerkezi-x86_64.AppImage` oluşturur.
+Windows sürümü Linux'ta `mingw-w64` ile de derlenebilir:
 `cargo build --release --target x86_64-pc-windows-gnu`
 
-Her gönderimde GitHub Actions programı Windows'ta test edip derler.
+İşletim sistemine özgü kod `src/platform` altındadır. Her sistemin klasörü aynı modülleri sunar.
+Her gönderimde GitHub Actions programı Windows'ta ve Linux'ta test edip derler.
 
 ### Yeni sürüm yayımlama
 
 1. `Cargo.toml` içindeki `version` değerini yükseltip `cargo check` çalıştırın (`Cargo.lock` da
    güncellenir). `SURUM_NOTLARI.md` dosyasına bu sürümde değişenleri yazıp gönderin.
 2. GitHub'da "Draft a new release" sayfasını açın. Sürüm numarasıyla etiket oluşturun (örneğin
-   `v0.5.2`), hedef olarak kodun bulunduğu dalı seçin, "Set as a pre-release" kutusunu işaretleyip
+   `v0.6.1`), hedef olarak kodun bulunduğu dalı seçin, "Set as a pre-release" kutusunu işaretleyip
    yayımlayın.
 
 GitHub Actions programı derleyip sürüme ekler ve ön sürümü asıl sürüme çevirir; kurulu kopyalar onu
-bundan sonra görür. Etiketi `git push origin v0.5.2` ile göndermek de aynı işi yapar.
+bundan sonra görür. Etiketi `git push origin v0.6.1` ile göndermek de aynı işi yapar.
 
 ## Teşekkür
 

@@ -13,6 +13,7 @@ use super::theme;
 use crate::db::Game;
 use crate::images::{Images, Picture, Scale};
 use crate::journal::{Note, Screenshot, Session};
+use crate::platform;
 use crate::text::{format_date, format_duration};
 
 /// "Tümünü göster" denmeden listelenen oturum sayısı.
@@ -223,9 +224,10 @@ fn screenshots(
         if ui.button("Dosyadan ekle").clicked() {
             *action = Some(Action::PickScreenshots(game_id));
         }
-        let paste = ui
-            .button("Panodan yapıştır")
-            .on_hover_text("Win+Shift+S ile aldığınız görüntüyü ekler (Ctrl+V)");
+        let paste = ui.button("Panodan yapıştır").on_hover_text(format!(
+            "{} ile aldığınız görüntüyü ekler (Ctrl+V)",
+            platform::SCREENSHOT_KEYS
+        ));
         if paste.clicked() {
             *action = Some(Action::PasteScreenshot(game_id));
         }

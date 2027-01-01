@@ -19,8 +19,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
 
-use crate::autostart;
 use crate::http;
+use crate::platform::{ASSET, BACKGROUND_FLAG, program_file};
 
 /// Yeni sürüm bu seçenekle açılır ve eskisinin kapanmasını bekler.
 pub const UPDATED_FLAG: &str = "--guncellendi";
@@ -30,8 +30,6 @@ pub const RELEASES_PAGE: &str = "https://github.com/ardacck100-rgb/OyunMatik/rel
 
 const LATEST_URL: &str = "https://api.github.com/repos/ardacck100-rgb/OyunMatik/releases/latest";
 const DOWNLOAD_PREFIX: &str = "https://github.com/ardacck100-rgb/OyunMatik/releases/download/";
-/// Yayımlanan program dosyasının adı
-const ASSET: &str = "OyunMerkezi.exe";
 const MAX_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_NOTES: usize = 1500;
 const CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -95,13 +93,14 @@ pub fn start(report: impl Fn(Progress) + Send + 'static) -> Sender<Command> {
                     report(Progress::Checked(server.newer_release()));
                 }
                 Command::Download(release) => {
-                    let result = std::env::current_exe()
-                        .map_err(|error| error.to_string())
-                        .and_then(|exe| {
-                            server.download(&release, &beside(&exe, "yeni"), |percent| {
-                                report(Progress::Downloading(percent));
-                            })
-                        });
+                    let result =
+                        program_file()
+                            .map_err(|error| error.to_string())
+                            .and_then(|exe| {
+                                server.download(&release, &beside(&exe, "yeni"), |percent| {
+                                    report(Progress::Downloading(percent));
+                                })
+                            });
                     report(Progress::Downloaded(result));
                 }
             }
@@ -251,6 +250,12 @@ fn save(
     if received != release.size || digest != release.sha256 {
         return Err("İnen dosya yayımlanan sürümle aynı değil, bu yüzden kurulmadı.".into());
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(target, fs::Permissions::from_mode(0o755))
+            .map_err(|error| not_writable(target, &error))?;
+    }
     Ok(())
 }
 
@@ -262,7 +267,7 @@ pub struct Installed {
 
 /// İndirilen dosyayı çalışan programın yerine koyar.
 pub fn install(new: &Path) -> Result<Installed, String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = program_file().map_err(|error| error.to_string())?;
     swap(&exe, new)
 }
 
@@ -285,7 +290,7 @@ impl Installed {
         let mut process = Process::new(&self.exe);
         process.arg(UPDATED_FLAG);
         if background {
-            process.arg(autostart::BACKGROUND_FLAG);
+            process.arg(BACKGROUND_FLAG);
         }
         match process.spawn() {
             Ok(_) => Ok(()),
@@ -311,7 +316,7 @@ impl Installed {
 /// Önceki güncellemeden kalan dosyaları siler. Eski sürüm kapanırken dosyası
 /// kısa süre kilitli kalabildiği için birkaç kez dener.
 pub fn clean_up() {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = program_file() else {
         return;
     };
     thread::spawn(move || {
@@ -351,16 +356,16 @@ fn not_writable(path: &Path, error: &io::Error) -> String {
 
 fn describe(error: &ureq::Error) -> String {
     match error {
+        error if http::is_tls_problem(error) => format!(
+            "GitHub ile güvenli bağlantı kurulamadı. Bilgisayarınızın tarih ve saatini kontrol \
+             edin. ({error})"
+        ),
         ureq::Error::Io(_)
         | ureq::Error::Timeout(_)
         | ureq::Error::HostNotFound
         | ureq::Error::ConnectionFailed => {
             "GitHub'a ulaşılamadı. İnternet bağlantınızı kontrol edin.".to_owned()
         }
-        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) => format!(
-            "GitHub ile güvenli bağlantı kurulamadı. Bilgisayarınızın tarih ve saatini kontrol \
-             edin. ({error})"
-        ),
         other => format!("Yeni sürüme bakılamadı: {other}"),
     }
 }

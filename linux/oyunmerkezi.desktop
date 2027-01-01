@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Oyun Merkezi
+Comment=Oyun kütüphanesi, kayıt yedekleri ve oyun günlüğü
+Exec=oyun-merkezi
+Icon=oyunmerkezi
+Categories=Game;
+Terminal=false

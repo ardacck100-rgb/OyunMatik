@@ -6,16 +6,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-
-use super::{FoundGame, SourceScan, files_matching, vdf, windows_path};
+use super::{FoundGame, SourceScan, files_matching, vdf};
 use crate::db::Source;
+use crate::platform::stores::{self, store_path};
 
 /// Oyunların ortak kullandığı çalışma dosyaları; oyun değildir.
 const STEAMWORKS_REDISTRIBUTABLES: u32 = 228_980;
 /// `StateFlags` içindeki "tamamen kurulu" biti.
 const STATE_FULLY_INSTALLED: u32 = 4;
+/// Yalnızca Proton gibi, oyunları çalıştıran araçlarda bulunan dosya
+const TOOL_MANIFEST: &str = "toolmanifest.vdf";
 
 pub fn scan() -> SourceScan {
     match find_steam() {
@@ -25,26 +25,8 @@ pub fn scan() -> SourceScan {
 }
 
 pub fn find_steam() -> Option<PathBuf> {
-    let from_registry = [
-        (
-            HKEY_LOCAL_MACHINE,
-            "SOFTWARE\\WOW6432Node\\Valve\\Steam",
-            "InstallPath",
-        ),
-        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath"),
-        (HKEY_CURRENT_USER, "SOFTWARE\\Valve\\Steam", "SteamPath"),
-    ]
-    .into_iter()
-    .filter_map(|(hive, key, value)| {
-        let key = RegKey::predef(hive).open_subkey(key).ok()?;
-        let path: String = key.get_value(value).ok()?;
-        (!path.trim().is_empty()).then(|| windows_path(&path))
-    });
-    let default = std::env::var_os("ProgramFiles(x86)").map(|dir| PathBuf::from(dir).join("Steam"));
-
-    from_registry
-        .chain(default)
-        .find(|root| root.join("steamapps").is_dir())
+    let mut dirs = stores::steam_dirs().into_iter();
+    dirs.find(|root| root.join("steamapps").is_dir())
 }
 
 fn scan_root(root: &Path) -> SourceScan {
@@ -115,7 +97,7 @@ fn library_folders(root: &Path, scan: &mut SourceScan) -> Vec<PathBuf> {
             vdf::Value::Text(path) => Some(path.as_str()), // 2021 öncesi biçim
         };
         if let Some(path) = path {
-            let path = windows_path(path);
+            let path = store_path(path);
             if !folders.iter().any(|known| same_path(known, &path)) {
                 folders.push(path);
             }
@@ -148,6 +130,7 @@ fn read_manifest(root: &Path, steamapps: &Path, file: &Path) -> Result<Option<Fo
     if app_id == STEAMWORKS_REDISTRIBUTABLES
         || flags & STATE_FULLY_INSTALLED == 0
         || !install_dir.is_dir()
+        || install_dir.join(TOOL_MANIFEST).exists()
     {
         return Ok(None);
     }
@@ -238,11 +221,14 @@ mod tests {
         add_game(&root, 1145360, "Hades", 4);
         add_game(&root, 228_980, "Steamworks Shared", 4);
         add_game(&root, 999, "Yarım İnen", 1026);
+        add_game(&root, 2_805_730, "Proton 9.0", 4);
+        let proton = root.join("steamapps/common/Proton 9.0");
+        write(&proton.join(TOOL_MANIFEST), "");
         add_game(&second, 620, "Portal 2", 6);
         // Klasörü silinmiş oyunun kaydı geride kalmış.
         add_game(&second, 400, "Portal", 4);
         fs::remove_dir(second.join("steamapps").join("common").join("Portal")).unwrap();
-        let cover = root.join("appcache\\librarycache\\620\\ab12\\library_600x900.jpg");
+        let cover = root.join("appcache/librarycache/620/ab12/library_600x900.jpg");
         write(&cover, "");
 
         let scan = scan_root(&root);
@@ -264,7 +250,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         add_game(temp.path(), 620, "Portal 2", 4);
         write(
-            &temp.path().join("steamapps\\appmanifest_10.acf"),
+            &temp.path().join("steamapps/appmanifest_10.acf"),
             "\"AppState\" {",
         );
         let scan = scan_root(temp.path());
@@ -278,7 +264,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         add_game(temp.path(), 620, "Portal 2", 4);
         write(
-            &temp.path().join("steamapps\\libraryfolders.vdf"),
+            &temp.path().join("steamapps/libraryfolders.vdf"),
             "\"libraryfolders\" { \"1\" \"Q:\\\\Yok\" }",
         );
         let scan = scan_root(temp.path());

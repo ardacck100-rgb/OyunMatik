@@ -1,6 +1,6 @@
 [package]
 name = "oyun-merkezi"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 description = "Oyun kütüphanesi, kayıt yedekleri, indirim takibi ve oyun günlüğü"
 
@@ -14,7 +14,10 @@ rfd = { version = "0.18.0", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1.0.158"
 sha2 = "0.11.3"
-ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }
+ureq = { version = "3.6.1", default-features = false, features = ["gzip"] }
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -27,6 +30,15 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.56.0"
+
+# Pencere Wayland'de de X11 (XWayland) ile açılır: Wayland bir programın kendi
+# penceresini gizleyip yeniden göstermesine izin vermez, tepsi bunu gerektirir.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["x11"] }
+ksni = { version = "0.4.0", default-features = false, features = ["blocking", "zruntime"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
+zbus = { version = "5.19.3", default-features = false, features = ["blocking-api"] }
 
 [build-dependencies]
 winresource = "0.1.34"

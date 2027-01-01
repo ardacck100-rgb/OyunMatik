@@ -1,90 +1,85 @@
-//! Windows'un bilinen klasörleri ve kayıt klasörü seçimi için güvenlik denetimi.
+//! Oyun ve kayıt klasörü seçimi için güvenlik denetimi.
 
-use std::path::{Path, PathBuf};
-use std::{ptr, slice};
+use std::path::{Component, Path, PathBuf};
 
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-    FOLDERID_LocalAppDataLow, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
-    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_PublicDocuments,
-    FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_Windows, SHGetKnownFolderPath,
-};
-use windows_sys::core::GUID;
+use crate::platform::folders as system;
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
-    let mut raw = ptr::null_mut();
-    // SAFETY: Başarılı çağrı NUL ile biten bir metin verir; metin kopyalanır ve
-    // bellek her durumda belgede istendiği gibi CoTaskMemFree ile bırakılır.
-    unsafe {
-        let result = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut raw);
-        let path = (result >= 0 && !raw.is_null()).then(|| {
-            let length = (0..).take_while(|i| *raw.add(*i) != 0).count();
-            PathBuf::from(String::from_utf16_lossy(slice::from_raw_parts(raw, length)))
-        });
-        CoTaskMemFree(raw.cast());
-        path
-    }
+pub use system::{home, save_roots};
+
+/// Veritabanının, yedeklerin ve kapakların tutulduğu klasör
+pub fn data_dir() -> Option<PathBuf> {
+    system::data_home().map(|dir| dir.join("OyunMerkezi"))
 }
 
 /// Birçok programın ortak kullandığı klasörler. Hiçbiri tek bir oyuna ait
 /// sayılamaz; yedekten dönülürse başka dosyalar silinirdi.
 fn shared_folders() -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = [
-        &FOLDERID_Profile,
-        &FOLDERID_Documents,
-        &FOLDERID_PublicDocuments,
-        &FOLDERID_Desktop,
-        &FOLDERID_Downloads,
-        &FOLDERID_Pictures,
-        &FOLDERID_SavedGames,
-        &FOLDERID_LocalAppData,
-        &FOLDERID_LocalAppDataLow,
-        &FOLDERID_RoamingAppData,
-        &FOLDERID_ProgramData,
-        &FOLDERID_ProgramFiles,
-        &FOLDERID_ProgramFilesX86,
-        &FOLDERID_Windows,
-    ]
-    .into_iter()
-    .filter_map(known_folder)
-    .collect();
-    folders.extend(known_folder(&FOLDERID_Documents).map(|dir| dir.join("My Games")));
+    let mut folders = system::shared();
+    folders.extend(system::documents().map(|dir| dir.join("My Games")));
     folders
-}
-
-/// Oyunların kayıtlarını genellikle koyduğu ortak klasörler.
-pub fn save_roots() -> Vec<PathBuf> {
-    [
-        &FOLDERID_Documents,
-        &FOLDERID_SavedGames,
-        &FOLDERID_RoamingAppData,
-        &FOLDERID_LocalAppData,
-        &FOLDERID_LocalAppDataLow,
-        &FOLDERID_PublicDocuments,
-        &FOLDERID_ProgramData,
-    ]
-    .into_iter()
-    .filter_map(known_folder)
-    .collect()
 }
 
 /// Kayıt klasörü seçilirken pencerenin açılacağı yer.
 pub fn usual_save_location() -> Option<PathBuf> {
-    known_folder(&FOLDERID_Documents)
+    system::documents()
         .map(|dir| dir.join("My Games"))
         .filter(|dir| dir.is_dir())
-        .or_else(|| known_folder(&FOLDERID_Profile))
+        .or_else(system::home)
 }
 
 /// Klasör bir sürücünün kökü mü, ortak bir klasör mü ya da böyle bir klasörü
 /// içinde mi barındırıyor?
 pub fn is_shared(dir: &Path) -> bool {
-    dir.parent().is_none() || shared_folders().iter().any(|shared| contains(dir, shared))
+    system::is_drive_root(dir)
+        || is_shared_in_steam(dir)
+        || is_shared_in_wine(dir)
+        || shared_folders().iter().any(|shared| contains(dir, shared))
 }
 
-/// `outer`, `inner` ile aynı mı ya da onu içeriyor mu? Windows gibi harf
-/// büyüklüğüne bakmaz.
+/// `steamapps` ile altındaki, bütün oyunların kullandığı klasörler
+fn is_shared_in_steam(dir: &Path) -> bool {
+    let names = lower_names(dir);
+    match names.iter().rposition(|name| name == "steamapps") {
+        Some(at) => match &names[at + 1..] {
+            [] => true,
+            [only] => ["common", "compatdata"].contains(&only.as_str()),
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+/// Wine ve Proton'un kurduğu sahte Windows diskindeki ortak klasörler
+fn is_shared_in_wine(dir: &Path) -> bool {
+    let names = lower_names(dir);
+    let Some(at) = names.iter().rposition(|name| name == "drive_c") else {
+        return ["drive_c", "pfx/drive_c"]
+            .iter()
+            .any(|inner| dir.join(inner).is_dir());
+    };
+    let inner: Vec<&str> = names[at + 1..].iter().map(String::as_str).collect();
+    matches!(
+        inner[..],
+        [] | ["windows", ..]
+            | ["users" | "program files" | "program files (x86)" | "programdata"]
+            | ["users", _]
+            | ["users", _, _]
+            | ["users", _, "appdata", _]
+            | ["users", _, "documents" | "my documents", "my games"]
+    )
+}
+
+fn lower_names(dir: &Path) -> Vec<String> {
+    dir.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `outer`, `inner` ile aynı mı ya da onu içeriyor mu? Harf büyüklüğüne
+/// bakmaz; büyüklüğü ayıran sistemlerde bu yalnızca fazladan temkinlidir.
 fn contains(outer: &Path, inner: &Path) -> bool {
     let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
     lower(inner).starts_with(lower(outer))
@@ -110,29 +105,56 @@ pub fn check_save_dir(dir: &Path, install_dir: &Path, data_dir: &Path) -> Result
 mod tests {
     use super::*;
 
+    /// "/veri/x" → Windows'ta "D:\veri\x"
+    fn path(text: &str) -> PathBuf {
+        if cfg!(windows) {
+            format!("D:{}", text.replace('/', "\\")).into()
+        } else {
+            text.into()
+        }
+    }
+
     #[test]
     fn only_folders_of_a_single_game_are_accepted() {
-        let documents = known_folder(&FOLDERID_Documents).unwrap();
-        let (install, data) = (
-            Path::new("D:\\Oyun\\Hades"),
-            Path::new("C:\\Veri\\OyunMerkezi"),
-        );
-        let check = |dir: &Path| check_save_dir(dir, install, data).is_ok();
+        let documents = system::documents().unwrap();
+        let (install, data) = (path("/veri/Oyun/Hades"), path("/baska/OyunMerkezi"));
+        let check = |dir: &Path| check_save_dir(dir, &install, &data).is_ok();
 
         assert!(check(&documents.join("My Games").join("Hades")));
-        assert!(check(Path::new("D:\\Oyun\\Hades\\Saves")));
+        assert!(check(&path("/veri/Oyun/Hades/Saves")));
         for bad in [
             documents.clone(),
             documents.join("My Games"),
             documents.parent().unwrap().to_path_buf(),
-            known_folder(&FOLDERID_RoamingAppData).unwrap(),
-            "E:\\".into(),
-            "d:\\oyun\\HADES".into(),
-            "D:\\Oyun".into(),
-            "C:\\Veri".into(),
-            "C:\\Veri\\OyunMerkezi\\yedekler".into(),
+            save_roots()[0].clone(),
+            path("/"),
+            path("/veri/oyun/HADES"),
+            path("/veri/Oyun"),
+            path("/baska"),
+            path("/baska/OyunMerkezi/yedekler"),
         ] {
             assert!(!check(&bad), "{}", bad.display());
         }
+    }
+
+    #[test]
+    fn proton_and_steam_folders_used_by_many_games_are_shared() {
+        let steamapps = path("/veri/Steam/steamapps");
+        let user = steamapps.join("compatdata/620/pfx/drive_c/users/steamuser");
+        for shared in [
+            "",
+            "common",
+            "compatdata",
+            "compatdata/620/pfx/drive_c",
+            "compatdata/620/pfx/drive_c/users",
+        ] {
+            assert!(is_shared(&steamapps.join(shared)), "{shared}");
+        }
+        for shared in ["", "AppData", "AppData/Local", "Documents/My Games"] {
+            assert!(is_shared(&user.join(shared)), "{shared}");
+        }
+        assert!(!is_shared(&steamapps.join("common/Portal 2")));
+        assert!(!is_shared(&user.join("AppData/Local/Hades")));
+        assert!(!is_shared(&user.join("Documents/My Games/Hades")));
     }
 }

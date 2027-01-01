@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
-/// Bu seçenekle başlatılınca pencere açılmaz.
-pub const BACKGROUND_FLAG: &str = "--tepside";
+use crate::platform::BACKGROUND_FLAG;
 
 const NAME: &str = "OyunMerkezi";
 const RUN: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";

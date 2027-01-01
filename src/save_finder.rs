@@ -4,7 +4,7 @@
 //! yüklemede başka programların dosyalarını silebileceğinden emin olunamayan
 //! yerler hiç önerilmez.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::db::{Game, Source};
 use crate::folders;
-use crate::scan::steam;
+use crate::platform::stores;
+use crate::scan::{heroic, steam};
 use crate::text::fold;
 
 const MAX_SUGGESTIONS: usize = 3;
@@ -76,6 +77,15 @@ const SKIPPED_NAMES: [&str; 16] = [
     "steam",
 ];
 
+/// Windows oyunlarının kullanıcı klasöründe kayıt koyduğu yerler
+pub const WINDOWS_SAVE_PLACES: [&str; 5] = [
+    "Documents",
+    "Saved Games",
+    "AppData/Roaming",
+    "AppData/Local",
+    "AppData/LocalLow",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
     pub dir: PathBuf,
@@ -104,6 +114,10 @@ enum RootKind {
     Install,
     /// Steam'in bu oyunun bulut kayıtları için ayırdığı klasör
     Cloud,
+    /// Yalnızca bu oyunun kullandığı sahte Windows diskindeki klasör (Proton)
+    Prefix,
+    /// Ev klasörü; yalnızca adı oyunun adı olan gizli klasörlere bakılır.
+    Home,
 }
 
 /// `played` (Unix saniyesi) aralığında değişen dosyalardan kayıt klasörünü
@@ -122,20 +136,32 @@ pub fn find(game: &Game, played: &RangeInclusive<i64>, data_dir: &Path) -> Vec<S
             kind: RootKind::Install,
         });
     }
+    roots.extend(prefix_dirs(game).into_iter().map(|dir| Root {
+        dir,
+        kind: RootKind::Prefix,
+    }));
     roots.extend(folders::save_roots().into_iter().map(|dir| Root {
         dir,
         kind: RootKind::Shared,
     }));
+    roots.extend(folders::home().map(|dir| Root {
+        dir,
+        kind: RootKind::Home,
+    }));
+    // Wine, Belgeler'i çoğu zaman asıl Belgeler'e bağlar; iki kez aranmasın.
+    let mut seen = HashSet::new();
+    roots.retain(|root| {
+        root.dir
+            .canonicalize()
+            .is_ok_and(|real| seen.insert((real, root.kind == RootKind::Home)))
+    });
     let allowed = |dir: &Path| folders::check_save_dir(dir, &game.install_dir, data_dir).is_ok();
     search(&roots, &names(game), played, &allowed)
 }
 
 /// `Steam\userdata\<kullanıcı>\<oyun>` klasörleri
 fn cloud_dirs(game: &Game) -> Vec<PathBuf> {
-    let app_id = game.launch_uri.as_deref().and_then(|uri| {
-        (game.source == Source::Steam).then(|| uri.rsplit('/').next().unwrap_or_default())
-    });
-    let (Some(app_id), Some(steam)) = (app_id, steam::find_steam()) else {
+    let (Some(app_id), Some(steam)) = (game.steam_app(), steam::find_steam()) else {
         return Vec::new();
     };
     let users = fs::read_dir(steam.join("userdata"));
@@ -144,6 +170,32 @@ fn cloud_dirs(game: &Game) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|user| user.path().join(app_id))
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// Oyun Proton ya da Heroic ile çalışıyorsa, ona ait sahte Windows diskinde
+/// oyunların kayıt koyduğu klasörler.
+fn prefix_dirs(game: &Game) -> Vec<PathBuf> {
+    let prefix = match game.source {
+        // `steamapps/common/<oyun>` → `steamapps/compatdata/<numara>/pfx`
+        Source::Steam => game.steam_app().and_then(|app| {
+            let steamapps = game.install_dir.parent()?.parent()?;
+            Some(steamapps.join("compatdata").join(app))
+        }),
+        Source::Epic => heroic::app_name(game.launch_uri.as_deref())
+            .and_then(|app| heroic::wine_prefix(&stores::heroic_dirs(), app)),
+        Source::Manual => None,
+    };
+    let Some(prefix) = prefix else {
+        return Vec::new();
+    };
+    ["pfx/drive_c/users", "drive_c/users"]
+        .iter()
+        .filter_map(|users| fs::read_dir(prefix.join(users)).ok())
+        .flatten()
+        .flatten()
+        .flat_map(|user| WINDOWS_SAVE_PLACES.map(|dir| user.path().join(dir)))
         .filter(|dir| dir.is_dir())
         .collect()
 }
@@ -192,7 +244,10 @@ fn search(
     // Klasör → (puan, değişen dosya sayısı)
     let mut found: BTreeMap<PathBuf, (u32, usize)> = BTreeMap::new();
     for root in roots {
-        for file in changed_files(&root.dir, played, deadline) {
+        let enter = |name: &str| {
+            root.kind != RootKind::Home || (name.starts_with('.') && is_game_name(name, names))
+        };
+        for file in changed_files(&root.dir, &enter, played, deadline) {
             let Some((dir, score)) = judge(root, &file, names, allowed) else {
                 continue;
             };
@@ -211,7 +266,13 @@ fn search(
 }
 
 /// Aralıkta değişmiş dosyaların köke göre yolları.
-fn changed_files(root: &Path, played: &RangeInclusive<i64>, deadline: Instant) -> Vec<PathBuf> {
+/// Kökteki klasörlerden yalnızca `enter` koşuluna uyanlara girilir.
+fn changed_files(
+    root: &Path,
+    enter: &dyn Fn(&str) -> bool,
+    played: &RangeInclusive<i64>,
+    deadline: Instant,
+) -> Vec<PathBuf> {
     let mut changed = Vec::new();
     let mut pending = vec![(PathBuf::new(), 0)];
     while let Some((dir, depth)) = pending.pop() {
@@ -229,7 +290,9 @@ fn changed_files(root: &Path, played: &RangeInclusive<i64>, deadline: Instant) -
             };
             let path = dir.join(entry.file_name());
             if kind.is_dir() {
-                if depth < MAX_DEPTH && !is_skipped(&entry.file_name().to_string_lossy()) {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if depth < MAX_DEPTH && !is_skipped(&name) && (depth > 0 || enter(&name)) {
                     pending.push((path, depth + 1));
                 }
             } else if kind.is_file() {
@@ -270,7 +333,8 @@ fn judge(
     let likely = match root.kind {
         RootKind::Cloud => true,
         RootKind::Install => save_word || save_file,
-        RootKind::Shared => named || (save_word && save_file),
+        RootKind::Shared | RootKind::Home => named || (save_word && save_file),
+        RootKind::Prefix => named || save_word || save_file,
     };
     if !likely {
         return None;
@@ -284,7 +348,8 @@ fn judge(
         dir = parent;
     }
     let dir = root.dir.join(dir);
-    let own = root.kind != RootKind::Shared || named;
+    let shared = matches!(root.kind, RootKind::Shared | RootKind::Home);
+    let own = !shared || named;
     let score = 4 * u32::from(own) + 2 * u32::from(save_word) + u32::from(save_file);
     allowed(&dir).then_some((dir, score))
 }
@@ -390,8 +455,17 @@ mod tests {
                 root("bulut", RootKind::Cloud),
                 root("oyun", RootKind::Install),
                 root("belgeler", RootKind::Shared),
+                root("proton", RootKind::Prefix),
+                root("ev", RootKind::Home),
             ];
-            let forbidden = ["bulut", "oyun", "belgeler", "belgeler/My Games"];
+            let forbidden = [
+                "bulut",
+                "oyun",
+                "belgeler",
+                "belgeler/My Games",
+                "proton",
+                "ev",
+            ];
             let forbidden = forbidden.map(|dir| self.temp.path().join(dir));
             let allowed = |dir: &Path| !forbidden.iter().any(|f| f == dir);
             search(&roots, &[compact(name)], &PLAYED, &allowed)
@@ -459,6 +533,24 @@ mod tests {
                 ("oyun/Saves".to_owned(), 1),
                 ("bulut/remote".to_owned(), 1),
                 ("belgeler/ProjeX/Saved/SaveGames".to_owned(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn looks_into_proton_folders_and_hidden_folders_in_home() {
+        let disk = Disk::played(&[
+            "proton/ProjeX/Saved/SaveGames/1.dat",
+            "proton/Microsoft/Saves/x.dat",
+            "ev/.factorio/saves/a.zip",
+            "ev/factorio/saves/a.zip",
+            "ev/.baska/saves/a.sav",
+        ]);
+        assert_eq!(
+            disk.search("Factorio"),
+            [
+                ("ev/.factorio/saves".to_owned(), 1),
+                ("proton/ProjeX/Saved/SaveGames".to_owned(), 1),
             ]
         );
     }

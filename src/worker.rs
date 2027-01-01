@@ -262,7 +262,7 @@ mod tests {
         let game = db
             .add_manual(&ManualGame {
                 name: "Hades".into(),
-                exe_path: temp.path().join("oyun\\hades.exe"),
+                exe_path: temp.path().join("oyun/hades.exe"),
                 ..ManualGame::default()
             })
             .unwrap();
@@ -349,22 +349,43 @@ mod tests {
         assert!(s.backups().is_empty() && !backup.path.exists());
     }
 
+    /// Dosya okunabilir ama yazılamaz biçimde başka program tarafından açık.
+    #[cfg(windows)]
+    fn make_unwritable(file: &Path) -> impl Drop + use<> {
+        use std::os::windows::fs::OpenOptionsExt;
+        struct Lock(#[allow(dead_code)] fs::File);
+        impl Drop for Lock {
+            fn drop(&mut self) {}
+        }
+        fs::write(file, "yeni b, daha uzun").unwrap();
+        let mut options = fs::OpenOptions::new();
+        Lock(options.read(true).share_mode(1).open(file).unwrap())
+    }
+
+    /// Linux çalışmakta olan bir programın dosyasına yazdırmaz.
+    #[cfg(target_os = "linux")]
+    fn make_unwritable(file: &Path) -> impl Drop + use<> {
+        struct Running(std::process::Child);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        fs::copy("/bin/sleep", file).unwrap();
+        let mut program = std::process::Command::new(file);
+        Running(program.arg("60").spawn().unwrap())
+    }
+
     #[test]
     fn failed_restore_puts_the_current_save_back() {
-        use std::os::windows::fs::OpenOptionsExt;
         let s = setup();
         s.save("eski");
         fs::write(s.saves.join("b.sav"), "eski b").unwrap();
         s.auto();
         let old = s.backups()[0].clone();
         s.save("yeni ilerleme");
-        fs::write(s.saves.join("b.sav"), "yeni b, daha uzun").unwrap();
-        // b.sav okunabilir ama yazılamaz biçimde başka program tarafından açık.
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(s.saves.join("b.sav"))
-            .unwrap();
+        let lock = make_unwritable(&s.saves.join("b.sav"));
         assert!(s.store.restore(s.game, old.id).is_err());
         drop(lock);
         assert_eq!(s.saved(), "yeni ilerleme");

@@ -13,24 +13,21 @@ use eframe::egui::{
 };
 
 use crate::artwork;
-use crate::autostart;
 use crate::backup::{self, Snapshot};
 use crate::covers;
 use crate::db::{self, Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
 use crate::events::{Event, Events};
 use crate::folders;
 use crate::images::Images;
-use crate::instance::Instance;
 use crate::itad;
 use crate::journal::{Journal, Screenshot};
-use crate::launch;
 use crate::monitor::{Change, Matcher, Monitor};
+use crate::platform::{self, TrayEvent, autostart, instance::Instance, launch, tray::Tray};
 use crate::prices::{self, Command, Reached, Update};
 use crate::save_finder::{self, Search, Suggestion};
 use crate::scan::{self, SourceScan};
 use crate::screenshots::{self, Stored};
 use crate::text::{fold, format_date, format_duration, format_size};
-use crate::tray::{Tray, TrayEvent};
 use crate::ui::deals::{self, DealsView};
 use crate::ui::dialogs::{Confirm, Confirmed, Dialog, GameForm, Outcome};
 use crate::ui::journal::{self, JournalView};
@@ -149,7 +146,7 @@ impl App {
         };
         let tray = {
             let events = events.clone();
-            Tray::start(move |event| {
+            Tray::start(background, move |event| {
                 events.send(match event {
                     TrayEvent::Show => Event::ShowWindow,
                     TrayEvent::NotificationClicked => Event::NotificationClicked,
@@ -188,7 +185,7 @@ impl App {
             });
         }
 
-        let hidden = background && tray.is_some();
+        let hidden = background && tray.as_ref().is_some_and(Tray::has_icon);
         if hidden {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
@@ -673,7 +670,7 @@ impl App {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        if self.tray.is_none() {
+        if !self.tray.as_ref().is_some_and(Tray::has_icon) {
             self.quit(ctx);
             return;
         }
@@ -720,15 +717,15 @@ impl App {
             ));
         }
         if !warnings.is_empty() {
-            let answer = rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title("Oyun Merkezi")
-                .set_description(format!("{}\n\nYine de çıkılsın mı?", warnings.join("\n\n")))
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show();
-            if answer != rfd::MessageDialogResult::Yes {
-                return;
-            }
+            self.show_window(ctx);
+            self.dialog = Some(Dialog::Confirm(Confirm {
+                title: "Oyun Merkezi'nden çıkılsın mı?",
+                text: warnings.join("\n\n"),
+                warnings: Vec::new(),
+                button: "Çık",
+                action: Confirmed::Quit,
+            }));
+            return;
         }
         self.close(ctx);
     }
@@ -1288,8 +1285,10 @@ impl App {
                 let Dialog::Game(form) = dialog else { return };
                 let mut picker = rfd::FileDialog::new()
                     .set_title("Oyun dosyasını seç")
-                    .add_filter("Oyun dosyaları", &["exe", "bat", "cmd"])
                     .set_parent(frame);
+                if !platform::GAME_FILE_TYPES.is_empty() {
+                    picker = picker.add_filter("Oyun dosyaları", platform::GAME_FILE_TYPES);
+                }
                 if let Some(dir) = form.exe_dir() {
                     picker = picker.set_directory(dir);
                 }
@@ -1332,6 +1331,7 @@ impl App {
             Outcome::Confirmed(confirmed) => {
                 self.dialog = None;
                 match confirmed {
+                    Confirmed::Quit => self.close(ctx),
                     Confirmed::RemoveGame(id) => self.remove_game(id),
                     Confirmed::Restore { game_id, backup_id } => {
                         self.start_job(game_id, Job::Restore { game_id, backup_id });

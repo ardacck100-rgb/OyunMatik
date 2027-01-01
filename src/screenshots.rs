@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::db;
+use crate::platform;
 use crate::text::folder_stamp;
 
 /// Günlüğe eklenmeye hazır, kopyalanmış görüntü.
@@ -55,7 +56,10 @@ pub fn from_clipboard(dir: &Path) -> Result<Stored, String> {
     let image = arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.get_image())
         .map_err(|_| {
-            "Panoda görüntü yok. Win+Shift+S ile bir görüntü alıp yeniden deneyin.".to_owned()
+            format!(
+                "Panoda görüntü yok. {} ile bir görüntü alıp yeniden deneyin.",
+                platform::SCREENSHOT_KEYS
+            )
         })?;
     save_pixels(image.width, image.height, image.bytes.into_owned(), dir)
 }

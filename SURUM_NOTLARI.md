@@ -1,2 +1,2 @@
-- Kayıt klasörünü bulma: oyunu kapattığınızda değişen dosyalara bakıp kayıt klasörünü önerir. Daha önce oynadığınız oyunlarda "Kayıtlar" bölümünden de arayabilirsiniz.
-- Elle eklenen oyunlarda launcher'dan ayrı olarak oyunun klasörünü seçebilirsiniz; açık kalan launcher artık süreye sayılmaz.
+- Linux desteği: Oyun Merkezi artık Linux'ta da çalışıyor. Steam oyunlarını, Heroic ile kurulan Epic oyunlarını ve Proton kayıtlarını tanır.
+- Çıkarken gösterilen uyarı artık programın kendi penceresinde açılıyor.

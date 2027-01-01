@@ -3,7 +3,6 @@
 
 mod app;
 mod artwork;
-mod autostart;
 mod backup;
 mod covers;
 mod db;
@@ -11,19 +10,17 @@ mod events;
 mod folders;
 mod http;
 mod images;
-mod instance;
 mod itad;
 mod journal;
-mod launch;
 mod money;
 mod monitor;
+mod platform;
 mod playtime;
 mod prices;
 mod save_finder;
 mod scan;
 mod screenshots;
 mod text;
-mod tray;
 mod ui;
 mod update;
 mod worker;
@@ -33,12 +30,16 @@ use std::time::Duration;
 
 use eframe::egui;
 
+use platform::{autostart, instance};
+
 const APP_NAME: &str = "Oyun Merkezi";
 /// Güncellemeden sonra eski sürümün kapanması için tanınan süre
 const OLD_VERSION_WAIT: Duration = Duration::from_secs(60);
 
 fn main() {
     if let Err(message) = run() {
+        // Linux'ta iletişim penceresini gösterecek program kurulu olmayabilir.
+        eprintln!("Oyun Merkezi açılamadı. {message}");
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(APP_NAME)
@@ -50,7 +51,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let has_flag = |flag: &str| std::env::args().any(|arg| arg == flag);
-    let background = has_flag(autostart::BACKGROUND_FLAG);
+    let background = has_flag(platform::BACKGROUND_FLAG);
     let updated = has_flag(update::UPDATED_FLAG);
     let wait = if updated {
         OLD_VERSION_WAIT
@@ -101,10 +102,8 @@ fn run() -> Result<(), String> {
     .map_err(|e| format!("Pencere oluşturulamadı: {e}"))
 }
 
-/// Veritabanı ve kapakların tutulduğu klasör: `%LOCALAPPDATA%\OyunMerkezi`.
 fn data_dir() -> Result<PathBuf, String> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA klasörü bulunamadı.")?;
-    let dir = PathBuf::from(base).join("OyunMerkezi");
+    let dir = folders::data_dir().ok_or("Kullanıcı klasörünüz bulunamadı.")?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Veri klasörü oluşturulamadı: {} ({e})", dir.display()))?;
     Ok(dir)

@@ -138,12 +138,11 @@ fn read(
     response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<Value> {
     let mut response = response.map_err(|error| match error {
+        error if http::is_tls_problem(&error) => ApiError::Insecure(error.to_string()),
         ureq::Error::Io(_)
         | ureq::Error::Timeout(_)
         | ureq::Error::HostNotFound
         | ureq::Error::ConnectionFailed => ApiError::Offline,
-        ureq::Error::Tls(detail) => ApiError::Insecure(detail.to_owned()),
-        ureq::Error::NativeTls(error) => ApiError::Insecure(error.to_string()),
         other => ApiError::Other(other.to_string()),
     })?;
     match response.status().as_u16() {

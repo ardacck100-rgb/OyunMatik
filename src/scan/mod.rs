@@ -1,6 +1,7 @@
 //! Bilgisayarda kurulu oyunları bulan tarayıcılar.
 
 mod epic;
+pub mod heroic;
 pub mod steam;
 mod vdf;
 
@@ -63,21 +64,6 @@ pub fn scan_all() -> Vec<SourceScan> {
     vec![steam::scan(), epic::scan()]
 }
 
-/// Mağazalar yolları karışık eğik çizgilerle yazar; Windows biçimine çevirir.
-fn windows_path(raw: &str) -> PathBuf {
-    let path = raw.replace('/', "\\");
-    // "D:" tek başına sürücünün kökü değildir, "D:\" olmalı.
-    if path.ends_with(':') {
-        return PathBuf::from(path + "\\");
-    }
-    let trimmed = path.trim_end_matches('\\');
-    if trimmed.ends_with(':') {
-        PathBuf::from(format!("{trimmed}\\"))
-    } else {
-        PathBuf::from(trimmed)
-    }
-}
-
 /// Klasördeki, adı koşula uyan dosyalar; ada göre sıralı.
 fn files_matching(dir: &Path, matches: impl Fn(&str) -> bool) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
@@ -89,24 +75,4 @@ fn files_matching(dir: &Path, matches: impl Fn(&str) -> bool) -> std::io::Result
     }
     files.sort();
     Ok(files)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalizes_store_paths() {
-        for (raw, expected) in [
-            (
-                "c:/program files (x86)/steam",
-                "c:\\program files (x86)\\steam",
-            ),
-            ("D:\\Oyunlar/Hades\\", "D:\\Oyunlar\\Hades"),
-            ("E:", "E:\\"),
-            ("E:/", "E:\\"),
-        ] {
-            assert_eq!(windows_path(raw), PathBuf::from(expected));
-        }
-    }
 }

@@ -4,45 +4,27 @@
 //! dosyası bulunur.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
-use winreg::RegKey;
-use winreg::enums::HKEY_LOCAL_MACHINE;
 
-use super::{FoundGame, SourceScan, files_matching, windows_path};
+use super::{FoundGame, SourceScan, files_matching, heroic};
 use crate::db::Source;
+use crate::platform::stores::{self, store_path};
 
 pub fn scan() -> SourceScan {
-    match find_data_dir() {
-        Some(data) => {
-            let mut scan = scan_manifests(&data.join("Manifests"));
-            let covers = catalog_covers(&data.join("Catalog\\catcache.bin"));
-            for game in &mut scan.games {
-                game.cover_url = covers.get(&game.source_id).cloned();
-            }
-            scan
-        }
-        None => SourceScan::launcher_missing(Source::Epic),
+    let data = stores::epic_data_dirs();
+    let Some(data) = data.into_iter().find(|dir| dir.is_dir()) else {
+        return heroic::scan(&stores::heroic_dirs());
+    };
+    let mut scan = scan_manifests(&data.join("Manifests"));
+    let covers = catalog_covers(&data.join("Catalog").join("catcache.bin"));
+    for game in &mut scan.games {
+        game.cover_url = covers.get(&game.source_id).cloned();
     }
-}
-
-fn find_data_dir() -> Option<PathBuf> {
-    let from_registry = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey("SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher")
-        .and_then(|key| key.get_value::<String, _>("AppDataPath"))
-        .ok()
-        .filter(|path| !path.trim().is_empty())
-        .map(|path| windows_path(&path));
-    let default = std::env::var_os("ProgramData")
-        .map(|dir| PathBuf::from(dir).join("Epic\\EpicGamesLauncher\\Data"));
-
-    from_registry
-        .into_iter()
-        .chain(default)
-        .find(|dir| dir.is_dir())
+    scan
 }
 
 fn scan_manifests(dir: &Path) -> SourceScan {
@@ -82,7 +64,7 @@ fn read_manifest(file: &Path) -> Result<Option<FoundGame>, String> {
 
     let app_name = text("AppName").ok_or("AppName yok")?;
     let name = text("DisplayName").ok_or("oyun adı yok")?;
-    let install_dir = windows_path(text("InstallLocation").ok_or("kurulum klasörü yok")?);
+    let install_dir = store_path(text("InstallLocation").ok_or("kurulum klasörü yok")?);
 
     // Unreal Engine sürümleri "engines", ek paketler "addons" kategorisindedir.
     let is_game = match json["AppCategories"].as_array() {
@@ -107,7 +89,7 @@ fn read_manifest(file: &Path) -> Result<Option<FoundGame>, String> {
     Ok(Some(FoundGame {
         source_id: app_name.to_owned(),
         name: name.to_owned(),
-        exe_path: text("LaunchExecutable").map(|exe| install_dir.join(windows_path(exe))),
+        exe_path: text("LaunchExecutable").map(|exe| install_dir.join(store_path(exe))),
         install_dir,
         launch_uri: format!("com.epicgames.launcher://apps/{app}?action=launch&silent=true"),
         size_bytes: json["InstallSize"].as_u64().filter(|size| *size > 0),
@@ -126,12 +108,7 @@ fn catalog_covers(file: &Path) -> HashMap<String, String> {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let mut covers = HashMap::new();
     for item in items.iter().filter_map(Value::as_array).flatten() {
-        let image = |kind: &str| {
-            let mut images = item["keyImages"].as_array()?.iter();
-            let url = images.find(|image| image["type"] == kind)?["url"].as_str()?;
-            url.starts_with("https://").then(|| url.replace(' ', "%20"))
-        };
-        let Some(url) = image("DieselGameBoxTall").or_else(|| image("OfferImageTall")) else {
+        let Some(url) = tall_image(item) else {
             continue;
         };
         for release in item["releaseInfo"].as_array().into_iter().flatten() {
@@ -143,7 +120,17 @@ fn catalog_covers(file: &Path) -> HashMap<String, String> {
     covers
 }
 
-fn percent_encode(text: &str) -> String {
+/// Ürün bilgisindeki dikey kapağın adresi
+pub fn tall_image(item: &Value) -> Option<String> {
+    let image = |kind: &str| {
+        let mut images = item["keyImages"].as_array()?.iter();
+        let url = images.find(|image| image["type"] == kind)?["url"].as_str()?;
+        url.starts_with("https://").then(|| url.replace(' ', "%20"))
+    };
+    image("DieselGameBoxTall").or_else(|| image("OfferImageTall"))
+}
+
+pub fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -220,7 +207,7 @@ mod tests {
         let game = &scan.games[0];
         assert_eq!(
             game.exe_path.as_deref(),
-            Some(install.join("bin\\AlanWake2.exe").as_path())
+            Some(install.join("bin").join("AlanWake2.exe").as_path())
         );
         assert_eq!(
             game.launch_uri,

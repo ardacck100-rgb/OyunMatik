@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use super::theme;
+use crate::platform;
 use crate::prices::CHECK_HOURS;
 use crate::update::{self, Release};
 
@@ -89,7 +90,7 @@ impl SettingsView {
 
                 let mut autostart = self.autostart;
                 if ui
-                    .add(Checkbox::new(&mut autostart, "Windows açılınca başlat"))
+                    .add(Checkbox::new(&mut autostart, platform::AUTOSTART_LABEL))
                     .changed()
                 {
                     action = Some(Action::SetAutostart(autostart));

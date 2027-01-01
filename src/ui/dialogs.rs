@@ -7,6 +7,7 @@ use eframe::egui::{Context, Frame, Id, Key, Label, Margin, Modal, RichText, Text
 use super::theme;
 use crate::db::{Game, ManualGame};
 use crate::folders;
+use crate::platform;
 
 const GAME_DIR_HINT: &str = "Süre yalnızca bu klasördeki programlar açıkken işler; açık kalan \
                              launcher sayılmaz.";
@@ -28,6 +29,7 @@ pub struct Confirm {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Confirmed {
+    Quit,
     RemoveGame(i64),
     Restore { game_id: i64, backup_id: i64 },
     DeleteBackup { game_id: i64, backup_id: i64 },
@@ -129,7 +131,7 @@ impl GameForm {
             if ui.button(label).clicked() {
                 outcome = Outcome::PickExe;
             }
-            path_label(ui, self.exe.as_deref(), "Oyunu başlatan .exe dosyası");
+            path_label(ui, self.exe.as_deref(), platform::GAME_FILE_HINT);
         });
         ui.add_space(4.0);
 

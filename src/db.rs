@@ -72,6 +72,12 @@ impl Game {
             && launcher_dir != Some(&self.install_dir);
         separate.then_some(&self.install_dir)
     }
+
+    /// Steam oyununun numarası
+    pub fn steam_app(&self) -> Option<&str> {
+        let uri = self.launch_uri.as_deref()?;
+        uri.strip_prefix("steam://rungameid/")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
