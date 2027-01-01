@@ -53,6 +53,8 @@ pub enum ApiError {
     BadKey,
     TooManyRequests,
     Offline,
+    /// Sunucunun sertifikası doğrulanamadı; içinde teknik ayrıntı vardır.
+    Insecure(String),
     Other(String),
 }
 
@@ -70,6 +72,11 @@ impl fmt::Display for ApiError {
             Self::Offline => write!(
                 f,
                 "IsThereAnyDeal'e ulaşılamadı. İnternet bağlantınızı kontrol edin."
+            ),
+            Self::Insecure(detail) => write!(
+                f,
+                "IsThereAnyDeal ile güvenli bağlantı kurulamadı. Bilgisayarınızın tarih ve saatini \
+                 kontrol edin. ({detail})"
             ),
             Self::Other(reason) => write!(f, "IsThereAnyDeal'den fiyat alınamadı: {reason}"),
         }
@@ -146,6 +153,8 @@ fn read(
         | ureq::Error::Timeout(_)
         | ureq::Error::HostNotFound
         | ureq::Error::ConnectionFailed => ApiError::Offline,
+        ureq::Error::Tls(detail) => ApiError::Insecure(detail.to_owned()),
+        ureq::Error::NativeTls(error) => ApiError::Insecure(error.to_string()),
         other => ApiError::Other(other.to_string()),
     })?;
     match response.status().as_u16() {
