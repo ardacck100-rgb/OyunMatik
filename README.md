@@ -75,6 +75,24 @@ değildir.
 Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`),
 ekran görüntüleri (`ekran-goruntuleri`) ve seçtiğiniz ya da indirilen kapaklar (`kapaklar`).
 
+### Güncelleme
+
+- Program açılışta ve sonra 12 saatte bir GitHub'daki son sürüme bakar. Yeni sürüm varsa kenar
+  çubuğunda görünür; pencere kapalıysa bir kez bildirim gelir.
+- Siz Ayarlar'da onaylamadan hiçbir şey indirilmez. İnen dosyanın SHA-256 özeti GitHub'dakiyle aynı
+  değilse kurulmaz.
+- Programın kendi klasörüne yazabilmesi gerekir; `Program Files` yerine Belgeler gibi bir klasörde
+  tutun.
+
+## Yeni sürüm yayımlama
+
+1. `Cargo.toml` içindeki `version` değerini yükseltip `cargo check` çalıştırın (`Cargo.lock` da
+   güncellenir), `SURUM_NOTLARI.md` dosyasına bu sürümde değişenleri yazın ve gönderin.
+2. Aynı numarayla etiket gönderin: `git tag v0.5.1 && git push origin v0.5.1`
+
+GitHub Actions programı Windows'ta test edip derler ve sürümü herkese açık olarak yayımlar; kurulu
+kopyalar onu kendiliğinden bulur.
+
 ## Lisans notu
 
 Arayüzde SIL Open Font License ile dağıtılan Barlow yazı tipi kullanılır (`assets/fonts/OFL.txt`).

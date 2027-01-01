@@ -564,6 +564,8 @@ impl App {
 
     /// Güncellemeden sonraki ilk açılışta.
     pub fn show_updated(&mut self) {
+        // Açılış taramasının sıradan iletisi bunun üstüne yazmasın.
+        self.quiet_scan = true;
         self.info(format!(
             "Oyun Merkezi {} sürümüne güncellendi",
             update::CURRENT
