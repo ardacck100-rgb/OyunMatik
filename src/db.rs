@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, ErrorCode, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
+use crate::itad::{Deal, GamePrices};
+use crate::money::Money;
 use crate::scan::SourceScan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,6 +109,22 @@ pub struct Backup {
     pub fingerprint: String,
 }
 
+/// İstek listesindeki oyun ve son bilinen fiyatları.
+#[derive(Debug, Clone)]
+pub struct Wish {
+    pub id: i64,
+    pub itad_id: String,
+    pub title: String,
+    pub target: Option<Money>,
+    /// Bildirimi en son gönderilen fiyat (kuruş).
+    pub notified: Option<i64>,
+    pub history_low: Option<Money>,
+    /// Fiyatlar hiç alınmadıysa boş.
+    pub checked_at: Option<i64>,
+    /// Sırası `GamePrices::deals` ile aynıdır.
+    pub deals: Vec<Deal>,
+}
+
 /// Elle eklenen oyunun kullanıcı tarafından girilen bilgileri.
 #[derive(Debug, Clone, Default)]
 pub struct ManualGame {
@@ -193,6 +211,34 @@ const MIGRATIONS: &[&str] = &[
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) STRICT;
+",
+    "
+    CREATE TABLE wishlist (
+        id              INTEGER PRIMARY KEY,
+        itad_id         TEXT NOT NULL UNIQUE,
+        title           TEXT NOT NULL,
+        -- Tutarlar kuruş/sent cinsindendir
+        target_cents    INTEGER,
+        target_currency TEXT,
+        -- Bildirimi en son gönderilen fiyat
+        notified_cents  INTEGER,
+        low_cents       INTEGER,
+        low_currency    TEXT,
+        checked_at      INTEGER,
+        added_at        INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE deals (
+        id            INTEGER PRIMARY KEY,
+        wish_id       INTEGER NOT NULL REFERENCES wishlist (id) ON DELETE CASCADE,
+        shop          TEXT NOT NULL,
+        cents         INTEGER NOT NULL,
+        regular_cents INTEGER NOT NULL,
+        currency      TEXT NOT NULL,
+        cut           INTEGER NOT NULL,
+        voucher       TEXT,
+        url           TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX deals_by_wish ON deals (wish_id);
 ",
 ];
 
@@ -407,6 +453,150 @@ impl Db {
         Ok(inserted > 0)
     }
 
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        let value = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    pub fn wishes(&self) -> Result<Vec<Wish>> {
+        let money = |cents: Option<i64>, currency: Option<String>| {
+            Some(Money {
+                cents: cents?,
+                currency: currency?,
+            })
+        };
+        let mut wishes = self
+            .conn
+            .prepare(
+                "SELECT id, itad_id, title, target_cents, target_currency, notified_cents,
+                        low_cents, low_currency, checked_at
+                 FROM wishlist ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok(Wish {
+                    id: row.get(0)?,
+                    itad_id: row.get(1)?,
+                    title: row.get(2)?,
+                    target: money(row.get(3)?, row.get(4)?),
+                    notified: row.get(5)?,
+                    history_low: money(row.get(6)?, row.get(7)?),
+                    checked_at: row.get(8)?,
+                    deals: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut deals = self.conn.prepare(
+            "SELECT shop, cents, regular_cents, currency, cut, voucher, url
+             FROM deals WHERE wish_id = ?1 ORDER BY id",
+        )?;
+        for wish in &mut wishes {
+            wish.deals = deals
+                .query_map([wish.id], |row| {
+                    let currency: String = row.get(3)?;
+                    Ok(Deal {
+                        shop: row.get(0)?,
+                        price: Money::new(row.get(1)?, &currency),
+                        regular: Money::new(row.get(2)?, &currency),
+                        cut: row.get(4)?,
+                        voucher: row.get(5)?,
+                        url: row.get(6)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(wishes)
+    }
+
+    /// Oyun zaten listedeyse var olan kaydın kimliğini döndürür.
+    pub fn add_wish(&self, itad_id: &str, title: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO wishlist (itad_id, title, added_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (itad_id) DO NOTHING",
+            params![itad_id, title, now()],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT id FROM wishlist WHERE itad_id = ?1",
+            [itad_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn delete_wish(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM wishlist WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Hedefi değiştirir; yeni hedef için bildirim yeniden gönderilebilir.
+    pub fn set_target(&self, id: i64, target: Option<&Money>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE wishlist SET target_cents = ?2, target_currency = ?3, notified_cents = NULL
+             WHERE id = ?1",
+            params![id, target.map(|t| t.cents), target.map(|t| &t.currency)],
+        )?;
+        Ok(())
+    }
+
+    pub fn store_prices(&self, id: i64, prices: &GamePrices, notified: Option<i64>) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let low = prices.history_low.as_ref();
+        let updated = tx.execute(
+            "UPDATE wishlist SET low_cents = ?2, low_currency = ?3, notified_cents = ?4,
+                                 checked_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                low.map(|l| l.cents),
+                low.map(|l| &l.currency),
+                notified,
+                now()
+            ],
+        )?;
+        if updated == 0 {
+            return Ok(()); // Bu sırada listeden çıkarılmış.
+        }
+        tx.execute("DELETE FROM deals WHERE wish_id = ?1", [id])?;
+        for deal in &prices.deals {
+            tx.execute(
+                "INSERT INTO deals (wish_id, shop, cents, regular_cents, currency, cut, voucher, url)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    deal.shop,
+                    deal.price.cents,
+                    deal.regular.cents,
+                    deal.price.currency,
+                    deal.cut,
+                    deal.voucher,
+                    deal.url,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_custom_cover(&self, id: i64, cover: Option<&Path>) -> Result<()> {
         self.conn.execute(
             "UPDATE games SET custom_cover = ?2 WHERE id = ?1",
@@ -588,6 +778,42 @@ mod tests {
         );
         assert!(db.mark_once("ipucu").unwrap());
         assert!(!db.mark_once("ipucu").unwrap());
+    }
+
+    #[test]
+    fn wishlist_keeps_prices_and_targets() {
+        let db = memory();
+        let id = db.add_wish("uuid", "Hades").unwrap();
+        assert_eq!(db.add_wish("uuid", "Hades").unwrap(), id);
+        let price = Money::new(25_000, "TRY");
+        let deal = Deal {
+            shop: "Epic".into(),
+            regular: Money::new(50_000, "TRY"),
+            price: price.clone(),
+            cut: 50,
+            voucher: None,
+            url: "https://x".into(),
+        };
+        let prices = GamePrices {
+            history_low: Some(Money::new(499, "USD")),
+            deals: vec![deal.clone()],
+        };
+        db.set_target(id, Some(&price)).unwrap();
+        db.store_prices(id, &prices, Some(25_000)).unwrap();
+        db.store_prices(id, &prices, Some(25_000)).unwrap();
+        let wish = &db.wishes().unwrap()[0];
+        assert_eq!(wish.deals, [deal]);
+        assert_eq!(wish.history_low, prices.history_low);
+        assert_eq!(
+            (wish.target.as_ref(), wish.notified),
+            (Some(&price), Some(25_000))
+        );
+
+        db.set_target(id, None).unwrap();
+        assert_eq!(db.wishes().unwrap()[0].notified, None);
+        db.delete_wish(id).unwrap();
+        db.store_prices(id, &prices, None).unwrap();
+        assert!(db.wishes().unwrap().is_empty());
     }
 
     #[test]

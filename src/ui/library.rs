@@ -112,16 +112,6 @@ impl LibraryView {
             action = Some(Action::Rescan);
         }
 
-        let side = Frame::new()
-            .fill(theme::SIDE)
-            .inner_margin(Margin::same(16));
-        Panel::left("filtreler")
-            .resizable(false)
-            .exact_size(220.0)
-            .frame(side)
-            .show_separator_line(false)
-            .show(ui, |ui| self.sidebar(ui, input, &mut action));
-
         let visible = self.visible_games(input.games);
         // Panel her zaman raftaki bir oyunu gösterir; liste boşsa son seçim kalır.
         if let Some(first) = visible.first()
@@ -133,7 +123,7 @@ impl LibraryView {
             Panel::right("oyun")
                 .resizable(false)
                 .exact_size(316.0)
-                .frame(side)
+                .frame(theme::side_frame())
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     details::show(ui, game, input, &mut self.tab, covers, &mut action)
@@ -147,7 +137,7 @@ impl LibraryView {
             bottom: 0,
         });
         egui::CentralPanel::default().frame(shelf).show(ui, |ui| {
-            self.toolbar(ui, &mut action);
+            self.toolbar(ui, input, &mut action);
             ui.add_space(8.0);
             if visible.is_empty() {
                 self.empty(ui, input, &mut action);
@@ -173,10 +163,9 @@ impl LibraryView {
             .collect()
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, input: &Input<'_>, action: &mut Option<Action>) {
-        ui.label(RichText::new("Oyun Merkezi").font(theme::display(28.0)));
-        ui.add_space(12.0);
-
+    /// Kenar çubuğundaki listeler. Birine tıklanırsa `true` döner.
+    pub fn filters(&mut self, ui: &mut Ui, games: &[Game], active: bool) -> bool {
+        let mut chosen = false;
         for filter in [
             Filter::All,
             Filter::From(Source::Steam),
@@ -185,47 +174,21 @@ impl LibraryView {
             Filter::NotInstalled,
             Filter::Hidden,
         ] {
-            let count = input.games.iter().filter(|g| filter.accepts(g)).count();
+            let count = games.iter().filter(|g| filter.accepts(g)).count();
             let optional = matches!(filter, Filter::NotInstalled | Filter::Hidden);
             if optional && count == 0 && self.filter != filter {
                 continue;
             }
-            let selected = self.filter == filter;
-            let button = Button::selectable(selected, filter.label())
-                .right_text(RichText::new(count.to_string()).color(theme::MUTED))
-                .min_size(vec2(ui.available_width(), 34.0));
-            if ui.add(button).clicked() {
+            let selected = active && self.filter == filter;
+            if theme::nav_button(ui, selected, filter.label(), Some(count)).clicked() {
                 self.filter = filter;
+                chosen = true;
             }
         }
-
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let label = if input.scanning {
-                "Taranıyor…"
-            } else {
-                "Yeniden tara"
-            };
-            let button = Button::new(label).min_size(vec2(ui.available_width(), 34.0));
-            let response = ui
-                .add_enabled(!input.scanning, button)
-                .on_hover_text("Kurulu Steam ve Epic oyunlarını yeniden arar (F5)");
-            if response.clicked() {
-                *action = Some(Action::Rescan);
-            }
-            for launcher in input.launchers.iter().rev().filter(|l| !l.found) {
-                ui.label(
-                    RichText::new(format!(
-                        "{} bu bilgisayarda bulunamadı",
-                        launcher.source.label()
-                    ))
-                    .small()
-                    .color(theme::MUTED),
-                );
-            }
-        });
+        chosen
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+    fn toolbar(&mut self, ui: &mut Ui, input: &Input<'_>, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             let search = ui.add(
@@ -244,6 +207,17 @@ impl LibraryView {
                 ui.add_space(16.0);
                 if ui.button("Oyun ekle").clicked() {
                     *action = Some(Action::AddGame);
+                }
+                let label = if input.scanning {
+                    "Taranıyor…"
+                } else {
+                    "Yeniden tara"
+                };
+                let rescan = ui
+                    .add_enabled(!input.scanning, Button::new(label))
+                    .on_hover_text("Kurulu Steam ve Epic oyunlarını şimdi yeniden arar (F5)");
+                if rescan.clicked() {
+                    *action = Some(Action::Rescan);
                 }
             });
         });

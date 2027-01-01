@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::ptr;
 use std::sync::mpsc::channel;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,12 +29,15 @@ const ICON_ID: u32 = 1;
 const ICON_RESOURCE: usize = 1;
 const WM_ICON: u32 = WM_APP + 1;
 const WM_NOTIFY_USER: u32 = WM_APP + 2;
+const ADD_ATTEMPTS: u32 = 10;
+const ADD_RETRY_DELAY: Duration = Duration::from_millis(500);
 const MENU_SHOW: usize = 1;
 const MENU_QUIT: usize = 2;
 
 #[derive(Clone, Copy)]
 pub enum TrayEvent {
     Show,
+    NotificationClicked,
     Quit,
 }
 
@@ -141,7 +145,14 @@ fn create(on_event: Box<dyn Fn(TrayEvent)>) -> Option<HWND> {
             icon.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
         }
         copy_text(&mut icon.szTip, "Oyun Merkezi");
-        if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
+        // Oturum açılırken görev çubuğu henüz hazır olmayabilir.
+        let added = (0..ADD_ATTEMPTS).any(|attempt| {
+            if attempt > 0 {
+                thread::sleep(ADD_RETRY_DELAY);
+            }
+            Shell_NotifyIconW(NIM_ADD, &icon) != 0
+        });
+        if !added {
             DestroyWindow(window);
             return None;
         }
@@ -182,7 +193,8 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_ICON => match lparam as u32 {
-            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => emit(TrayEvent::Show),
+            WM_LBUTTONUP => emit(TrayEvent::Show),
+            NIN_BALLOONUSERCLICK => emit(TrayEvent::NotificationClicked),
             WM_RBUTTONUP => match show_menu(window) {
                 MENU_SHOW => emit(TrayEvent::Show),
                 MENU_QUIT => emit(TrayEvent::Quit),

@@ -1,6 +1,6 @@
 [package]
 name = "oyun-merkezi"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 description = "Oyun kütüphanesi, kayıt yedekleri, indirim takibi ve oyun günlüğü"
 
@@ -11,6 +11,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 rfd = { version = "0.18.0", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1.0.158"
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

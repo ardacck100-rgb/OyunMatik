@@ -16,15 +16,18 @@ pub struct Instance {
     show_request: HANDLE,
 }
 
-/// Başka bir kopya çalışıyorsa ona haber verir ve `None` döner.
-pub fn acquire() -> Option<Instance> {
+/// Başka bir kopya çalışıyorsa `None` döner; `show_running` ise o kopyanın
+/// penceresi açtırılır.
+pub fn acquire(show_running: bool) -> Option<Instance> {
     // SAFETY: Adlar sabit ve NUL ile biter; tanıtıcılar süreç boyunca açık kalır.
     unsafe {
         let show_request = CreateEventW(ptr::null(), 0, 0, w!("Local\\OyunMerkezi.Goster"));
         CreateMutexW(ptr::null(), 0, w!("Local\\OyunMerkezi.TekKopya"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            AllowSetForegroundWindow(ASFW_ANY);
-            SetEvent(show_request);
+            if show_running {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(show_request);
+            }
             return None;
         }
         Some(Instance { show_request })

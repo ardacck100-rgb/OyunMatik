@@ -6,7 +6,8 @@ Windows için oyun kütüphanesi. Rust, egui/eframe ve SQLite ile yazılmıştı
 
 - [x] **Kütüphane:** Kurulu Steam ve Epic Games oyunlarını bulur, elle oyun eklemeye izin verir.
 - [x] **Kayıt Yedekleyici:** Oyun kapanınca tarihli yedek alır, geri yükler.
-- [ ] **İndirim Takibi:** IsThereAnyDeal ile istek listesindeki fiyatları izler.
+- [x] **İndirim Takibi:** IsThereAnyDeal ile istek listesindeki fiyatları izler, hedef fiyata inince
+  bildirim gönderir.
 - [ ] **Oyun Günlüğü:** Oynama süresi, not ve ekran görüntüsü saklar.
 
 ## Derleme
@@ -28,10 +29,11 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 
 ## Kullanım
 
-- Oyunlar açılışta taranır; `F5` yeniden tarar, `Ctrl+F` arama kutusuna gider.
+- Oyunlar açılışta ve sonra 10 dakikada bir taranır; `F5` hemen tarar, `Ctrl+F` arama kutusuna gider.
 - Kutuya bir kez tıklamak oyunu seçer, çift tıklamak başlatır.
 - Diskten kaldırılan mağaza oyunları silinmez, "Kurulu olmayanlar" listesine geçer.
 - Pencereyi kapatmak uygulamayı tepsiye indirir. Çıkmak için tepsi simgesine sağ tıklayın.
+- Ayarlar'daki "Windows açılınca başlat" seçeneği uygulamayı pencere açmadan tepside başlatır.
 
 ### Kayıt yedekleri
 
@@ -42,6 +44,19 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 - Geri yükleme, mevcut kaydı önce ayrıca yedekler; bu yedek alınamazsa kayda dokunmaz. Klasör
   yedekle birebir aynı olur, yani yedekte olmayan dosyalar silinir.
 - Yedekler sıradan klasörlerdir; gerekirse elle de kopyalanabilir.
+
+### İndirim takibi
+
+- Ayarlar'a bir [IsThereAnyDeal API anahtarı](https://isthereanydeal.com/apps/my/) girilmelidir.
+  Anahtar, veritabanında şifrelenmeden saklanır ve yalnızca IsThereAnyDeal'e gönderilir.
+- Fiyatlar Türkiye için, Oyun Merkezi açıkken (tepsideyken de) 6 saatte bir alınır.
+- Kur çevrilmez: TL fiyatı olmayan oyun, mağazanın kendi para birimiyle gösterilir. Hedef fiyat da
+  yalnızca aynı para birimindeki fiyatlarla karşılaştırılır.
+- Aynı fiyat için bir kez bildirim gelir; fiyat daha da düşerse ya da indirim bitip yeniden başlarsa
+  tekrar gelir.
+
+Fiyat verileri [IsThereAnyDeal](https://isthereanydeal.com)'den alınır; bu proje onlarla bağlantılı
+değildir.
 
 Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`)
 ve seçtiğiniz kapakların kopyaları (`kapaklar`).

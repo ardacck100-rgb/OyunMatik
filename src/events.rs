@@ -5,16 +5,22 @@ use std::sync::mpsc::Sender;
 
 use eframe::egui::Context;
 
+use crate::prices::Update;
 use crate::worker::Progress;
 
 pub enum Event {
     /// Çalışan oyunların listesi değişti.
     Running(HashSet<i64>),
     Backup(Progress),
+    Prices(Update),
+    /// Kurulu oyunları sessizce yeniden tarama zamanı geldi.
+    AutoScan,
     Info(String),
     Error(String),
     /// Kullanıcı pencereyi istedi (tepsi simgesi ya da ikinci kez açma).
     ShowWindow,
+    /// Son gönderilen bildirime tıklandı.
+    NotificationClicked,
     Quit,
 }
 

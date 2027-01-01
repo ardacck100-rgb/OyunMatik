@@ -2,14 +2,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod backup;
 mod covers;
 mod db;
 mod events;
 mod folders;
 mod instance;
+mod itad;
 mod launch;
+mod money;
 mod monitor;
+mod prices;
 mod scan;
 mod text;
 mod tray;
@@ -34,27 +38,39 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let Some(instance) = instance::acquire() else {
-        return Ok(()); // Çalışan kopya penceresini gösterecek.
+    let background = std::env::args().any(|arg| arg == autostart::BACKGROUND_FLAG);
+    let Some(instance) = instance::acquire(!background) else {
+        return Ok(()); // Uygulama zaten çalışıyor.
     };
+    autostart::repair();
     let data_dir = data_dir()?;
     let open_db = || db::Db::open(&data_dir.join("oyunmerkezi.db")).map_err(|e| e.to_string());
-    let (db, worker_db) = (open_db()?, open_db()?);
+    let databases = app::Databases {
+        ui: open_db()?,
+        backups: open_db()?,
+        prices: open_db()?,
+    };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| e.to_string())?;
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_icon(icon)
+        .with_inner_size([1240.0, 780.0])
+        .with_min_inner_size([900.0, 560.0]);
+    if background {
+        // eframe ilk karede pencereyi mutlaka gösterir; `App` hemen gizler.
+        // O an ekranda belirmemesi için pencere görünmeyen bir yerde açılır.
+        viewport = viewport.with_position([-32000.0, -32000.0]);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(icon)
-            .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([900.0, 560.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         APP_NAME,
         options,
         Box::new(|cc| {
-            let app = app::App::new(&cc.egui_ctx, db, worker_db, data_dir, instance);
+            let app = app::App::new(&cc.egui_ctx, databases, data_dir, instance, background);
             Ok(Box::new(app))
         }),
     )

@@ -43,6 +43,15 @@ pub fn start(game: &Game) -> Result<(), String> {
     })
 }
 
+/// Bağlantıyı varsayılan tarayıcıda açar.
+pub fn open_url(url: &str) -> Result<(), String> {
+    // Adresler internetten gelir; web sayfası dışında bir şey çalıştırılmaz.
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(format!("Geçersiz bağlantı: {url}"));
+    }
+    shell("open", OsStr::new(url), "", None).map_err(|_| format!("Bağlantı açılamadı: {url}"))
+}
+
 pub fn open_folder(folder: &Path) -> Result<(), String> {
     shell("explore", folder.as_os_str(), "", None)
         .map_err(|_| format!("Klasör açılamadı: {}", folder.display()))

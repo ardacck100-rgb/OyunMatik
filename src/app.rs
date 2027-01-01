@@ -11,23 +11,38 @@ use eframe::egui::{
     ViewportCommand,
 };
 
+use crate::autostart;
 use crate::backup::Snapshot;
 use crate::covers::{self, Covers};
-use crate::db::{Backup, BackupKind, Db, DbError, Game, SyncSummary};
+use crate::db::{Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
 use crate::events::{Event, Events};
 use crate::folders;
 use crate::instance::Instance;
+use crate::itad;
 use crate::launch;
 use crate::monitor::{self, Matcher};
+use crate::prices::{self, Command, Reached, Update};
 use crate::scan::{self, SourceScan};
 use crate::text::{fold, format_date, format_size};
 use crate::tray::{Tray, TrayEvent};
+use crate::ui::deals::{self, DealsView};
 use crate::ui::dialogs::{Confirm, Confirmed, Dialog, GameForm, Outcome};
 use crate::ui::library::{Action, Input, LauncherState, LibraryView};
+use crate::ui::settings::{self, SettingsView};
+use crate::ui::sidebar::{self, Screen};
 use crate::ui::theme;
 use crate::worker::{self, Job, Progress, Worker};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
+/// Kurulu oyunların kendiliğinden yeniden taranma aralığı.
+const SCAN_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Her iş parçacığı kendi bağlantısını kullanır.
+pub struct Databases {
+    pub ui: Db,
+    pub backups: Db,
+    pub prices: Db,
+}
 
 /// Alt çubuktaki ileti. Hatalar kullanıcı kapatana kadar kalır.
 struct Notice {
@@ -48,6 +63,18 @@ pub struct App {
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     scan: Option<Receiver<Vec<SourceScan>>>,
+    /// Süren tarama kendiliğinden başladıysa yalnızca değişiklik bildirilir.
+    quiet_scan: bool,
+    screen: Screen,
+    deals: DealsView,
+    settings: SettingsView,
+    wishes: Vec<Wish>,
+    price_checks: Sender<Command>,
+    checking_prices: bool,
+    testing_key: bool,
+    price_problem: Option<String>,
+    /// Son bildirime tıklanınca açılacak ekran.
+    notified_screen: Screen,
     events: Events,
     inbox: Receiver<Event>,
     /// Süreç izleyicisine güncel oyun listesini iletir.
@@ -56,17 +83,19 @@ pub struct App {
     /// Simge eklenemediyse yoktur; o zaman pencereyi kapatmak uygulamadan çıkar.
     tray: Option<Tray>,
     hidden: bool,
+    /// Tepside başlatıldı ve pencere henüz ekrandaki yerine alınmadı.
+    off_screen: bool,
     quitting: bool,
 }
 
 impl App {
-    /// Yedekleme işçisi kendi veritabanı bağlantısını (`worker_db`) kullanır.
+    /// `background`: pencere gösterilmeden tepside başlanır.
     pub fn new(
         ctx: &Context,
-        db: Db,
-        worker_db: Db,
+        databases: Databases,
         data_dir: PathBuf,
         instance: Instance,
+        background: bool,
     ) -> Self {
         theme::install(ctx);
         let (sender, inbox) = channel();
@@ -74,7 +103,7 @@ impl App {
 
         let worker = {
             let events = events.clone();
-            Worker::start(worker_db, backups_dir(&data_dir), move |progress| {
+            Worker::start(databases.backups, backups_dir(&data_dir), move |progress| {
                 events.send(Event::Backup(progress));
             })
         };
@@ -94,6 +123,7 @@ impl App {
             Tray::start(move |event| {
                 events.send(match event {
                     TrayEvent::Show => Event::ShowWindow,
+                    TrayEvent::NotificationClicked => Event::NotificationClicked,
                     TrayEvent::Quit => Event::Quit,
                 });
             })
@@ -103,6 +133,28 @@ impl App {
             instance.on_show_request(move || events.send(Event::ShowWindow));
         }
 
+        let price_checks = {
+            let events = events.clone();
+            prices::start(databases.prices, move |update| {
+                events.send(Event::Prices(update));
+            })
+        };
+        {
+            let events = events.clone();
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(SCAN_INTERVAL);
+                    events.send(Event::AutoScan);
+                }
+            });
+        }
+
+        let hidden = background && tray.is_some();
+        if hidden {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        let db = databases.ui;
+        let key = db.setting(prices::API_KEY).unwrap_or_default();
         let mut app = Self {
             db,
             data_dir,
@@ -116,16 +168,32 @@ impl App {
             dialog: None,
             notice: None,
             scan: None,
+            quiet_scan: false,
+            screen: Screen::Library,
+            deals: DealsView::new(),
+            settings: SettingsView::new(key, autostart::is_enabled()),
+            wishes: Vec::new(),
+            price_checks,
+            checking_prices: false,
+            testing_key: false,
+            price_problem: None,
+            notified_screen: Screen::Library,
             events,
             inbox,
             watch_list,
             worker,
             tray,
-            hidden: false,
+            hidden,
+            off_screen: background,
             quitting: false,
         };
+        if background && !hidden {
+            // Tepsi yoksa pencere görünmeyen yerde kalmamalı.
+            app.show_window(ctx);
+        }
         app.reload();
-        app.start_scan(ctx);
+        app.reload_wishes();
+        app.start_scan(ctx, false);
         app
     }
 
@@ -145,10 +213,23 @@ impl App {
         let _ = self.watch_list.send(installed.map(Matcher::new).collect());
     }
 
-    fn start_scan(&mut self, ctx: &Context) {
+    fn reload_wishes(&mut self) {
+        match self.db.wishes() {
+            Ok(mut wishes) => {
+                wishes.sort_by_cached_key(|wish| (fold(&wish.title), wish.id));
+                self.wishes = wishes;
+            }
+            Err(error) => self.error(error.to_string()),
+        }
+    }
+
+    fn start_scan(&mut self, ctx: &Context, quiet: bool) {
         if self.scan.is_some() {
+            // Kullanıcı istediyse süren sessiz taramanın sonucu da gösterilir.
+            self.quiet_scan &= quiet;
             return;
         }
+        self.quiet_scan = quiet;
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -181,6 +262,12 @@ impl App {
         match self.db.apply_scans(&scans) {
             Ok(summary) => {
                 self.reload();
+                if self.quiet_scan {
+                    if summary != SyncSummary::default() {
+                        self.info(summary_text(summary));
+                    }
+                    return;
+                }
                 let warnings: Vec<_> = scans.iter().flat_map(|s| &s.warnings).collect();
                 match warnings.split_first() {
                     Some((first, [])) => self.error(first.as_str()),
@@ -248,25 +335,160 @@ impl App {
                 };
                 let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
                 if self.hidden || !focused {
-                    self.notify(title, &text);
+                    self.notify(title, &text, Screen::Library);
                 }
             }
+            Event::Prices(update) => self.handle_prices(update),
+            Event::AutoScan => self.start_scan(ctx, true),
             Event::Info(text) => self.info(text),
             Event::Error(text) => self.error(text),
-            Event::ShowWindow => {
-                self.hidden = false;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            Event::ShowWindow => self.show_window(ctx),
+            Event::NotificationClicked => {
+                self.screen = self.notified_screen;
+                self.show_window(ctx);
             }
             Event::Quit => self.quit(ctx),
         }
     }
 
-    fn notify(&self, title: &str, text: &str) {
+    fn notify(&mut self, title: &str, text: &str, screen: Screen) {
+        self.notified_screen = screen;
         if let Some(tray) = &self.tray {
             tray.notify(title, text);
         }
+    }
+
+    fn show_window(&mut self, ctx: &Context) {
+        self.hidden = false;
+        if std::mem::take(&mut self.off_screen) {
+            let center = ViewportCommand::center_on_screen(ctx);
+            let fallback = ViewportCommand::OuterPosition(egui::pos2(80.0, 80.0));
+            ctx.send_viewport_cmd(center.unwrap_or(fallback));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    fn handle_prices(&mut self, update: Update) {
+        match update {
+            Update::Found { query, result } => {
+                let hits = match result {
+                    Ok(hits) => Some(hits),
+                    Err(error) => {
+                        self.error(error);
+                        None
+                    }
+                };
+                self.deals.search_finished(query, hits);
+            }
+            Update::Checking => self.checking_prices = true,
+            Update::Checked { result, quiet } => {
+                self.checking_prices = false;
+                self.reload_wishes();
+                self.price_problem = result.err();
+                if let (Some(problem), false) = (&self.price_problem, quiet) {
+                    self.error(problem.clone());
+                }
+            }
+            Update::TargetsReached(reached) => {
+                let (title, text) = target_notification(&reached);
+                if let (Some(first), true) = (reached.first(), self.hidden) {
+                    self.deals.select(first.wish_id);
+                }
+                self.notify(&title, &text, Screen::Wishlist);
+            }
+            Update::KeyTested(result) => {
+                self.testing_key = false;
+                match result {
+                    Ok(()) => {
+                        self.info("API anahtarı çalışıyor");
+                        self.price_problem = None;
+                        let _ = self.price_checks.send(Command::CheckAll);
+                    }
+                    Err(error) => self.error(error),
+                }
+            }
+        }
+    }
+
+    fn run_deals(&mut self, action: deals::Action) {
+        let check = |command| {
+            // İş parçacığı uygulama kapanana kadar yaşar.
+            let _ = self.price_checks.send(command);
+        };
+        match action {
+            deals::Action::Search(query) => check(Command::Search(query)),
+            deals::Action::Refresh => check(Command::CheckAll),
+            deals::Action::Add(hit) => match self.db.add_wish(&hit.id, &hit.title) {
+                Ok(id) => {
+                    check(Command::CheckOne(id));
+                    self.deals.select(id);
+                    self.reload_wishes();
+                }
+                Err(error) => self.error(error.to_string()),
+            },
+            deals::Action::Remove(id) => match self.db.delete_wish(id) {
+                Ok(()) => self.reload_wishes(),
+                Err(error) => self.error(error.to_string()),
+            },
+            deals::Action::SetTarget(id, target) => {
+                match self.db.set_target(id, target.as_ref()) {
+                    Ok(()) => {
+                        if target.is_some() {
+                            // Fiyat zaten hedefteyse bildirim hemen gelir.
+                            check(Command::CheckOne(id));
+                        }
+                        self.reload_wishes();
+                        self.info(match target {
+                            Some(target) => {
+                                format!("Fiyat {target} ya da altına inince bildirim gelecek")
+                            }
+                            None => "Hedef fiyat kaldırıldı".to_owned(),
+                        });
+                    }
+                    Err(error) => self.error(error.to_string()),
+                }
+            }
+            deals::Action::OpenUrl(url) => self.open_url(url),
+            deals::Action::OpenWebsite => self.open_url(itad::WEBSITE.to_owned()),
+            deals::Action::OpenSettings => self.screen = Screen::Settings,
+        }
+    }
+
+    fn run_settings(&mut self, action: settings::Action) {
+        match action {
+            settings::Action::SetAutostart(enabled) => {
+                if let Err(error) = autostart::set_enabled(enabled) {
+                    self.error(format!("Başlangıç ayarı değiştirilemedi: {error}"));
+                }
+                self.settings.autostart = autostart::is_enabled();
+            }
+            settings::Action::SaveKey(key) => {
+                let result = if key.is_empty() {
+                    self.db.delete_setting(prices::API_KEY)
+                } else {
+                    self.db.set_setting(prices::API_KEY, &key)
+                };
+                match result {
+                    Ok(()) => {
+                        if key.is_empty() {
+                            self.info("API anahtarı silindi");
+                        } else {
+                            self.testing_key = true;
+                            let _ = self.price_checks.send(Command::TestKey);
+                        }
+                        self.settings.key_saved(key);
+                    }
+                    Err(error) => self.error(error.to_string()),
+                }
+            }
+            settings::Action::OpenKeyPage => self.open_url(itad::KEY_PAGE.to_owned()),
+        }
+    }
+
+    fn open_url(&self, url: String) {
+        self.in_background(move || launch::open_url(&url).err().map(Event::Error));
     }
 
     /// Pencerenin kapatma düğmesi uygulamayı tepsiye indirir.
@@ -285,6 +507,7 @@ impl App {
             self.notify(
                 "Oyun Merkezi tepside çalışıyor",
                 "Oyunlar kapanınca kayıtları yedeklemeye devam eder. Çıkmak için simgeye sağ tıklayın.",
+                Screen::Library,
             );
         }
     }
@@ -318,7 +541,7 @@ impl App {
     fn run(&mut self, action: Action, ctx: &Context, frame: &eframe::Frame) {
         let find = |id: i64| self.games.iter().find(|game| game.id == id).cloned();
         match action {
-            Action::Rescan => self.start_scan(ctx),
+            Action::Rescan => self.start_scan(ctx, false),
             Action::AddGame => self.dialog = Some(Dialog::Game(GameForm::default())),
             Action::Play(id) => {
                 if let Some(game) = find(id) {
@@ -620,6 +843,25 @@ impl App {
     }
 }
 
+fn target_notification(reached: &[Reached]) -> (String, String) {
+    match reached {
+        [one] => (
+            format!("{} hedef fiyata indi", one.title),
+            format!(
+                "{} mağazasında {} (hedefiniz {})",
+                one.deal.shop, one.deal.price, one.target
+            ),
+        ),
+        many => (
+            format!("{} oyun hedef fiyata indi", many.len()),
+            many.iter()
+                .map(|one| format!("{}: {}", one.title, one.deal.price))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+    }
+}
+
 fn backups_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("yedekler")
 }
@@ -661,19 +903,44 @@ impl eframe::App for App {
             backups: &self.backups,
             running: &self.running,
             busy: &self.busy,
-            scanning: self.scan.is_some(),
+            scanning: self.scan.is_some() && !self.quiet_scan,
         };
         // egui'nin otomatik kimlikleri önceki bileşen sayısına bağlıdır. Sabit
         // kimlik sayesinde ileti çubuğu görünüp kaybolduğunda arama kutusu ve
         // düğmeler odağını yitirmez.
-        let library = UiBuilder::new().scope_id(Id::unique("kutuphane"));
-        let action = ui
-            .scope_builder(library, |ui| {
-                self.library.show(ui, &input, &mut self.covers)
-            })
-            .inner;
-        if let Some(action) = action {
+        let content = UiBuilder::new().scope_id(Id::unique("icerik"));
+        let mut library_action = None;
+        let mut deals_action = None;
+        let mut settings_action = None;
+        ui.scope_builder(content, |ui| {
+            let library = &mut self.library;
+            sidebar::show(ui, &mut self.screen, library, &input, self.wishes.len());
+            match self.screen {
+                Screen::Library => {
+                    library_action = library.show(ui, &input, &mut self.covers);
+                }
+                Screen::Wishlist => {
+                    let input = deals::Input {
+                        wishes: &self.wishes,
+                        has_key: self.settings.has_key(),
+                        checking: self.checking_prices,
+                        problem: self.price_problem.as_deref(),
+                    };
+                    deals_action = self.deals.show(ui, &input);
+                }
+                Screen::Settings => {
+                    settings_action = self.settings.show(ui, self.testing_key);
+                }
+            }
+        });
+        if let Some(action) = library_action {
             self.run(action, &ctx, frame);
+        }
+        if let Some(action) = deals_action {
+            self.run_deals(action);
+        }
+        if let Some(action) = settings_action {
+            self.run_settings(action);
         }
         self.show_dialog(&ctx, frame);
     }

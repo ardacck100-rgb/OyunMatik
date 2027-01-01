@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Atom, Button, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Response, RichText, Stroke, TextStyle, Theme, Ui, Visuals, vec2,
+    Frame, Margin, Response, RichText, Stroke, TextStyle, Theme, Ui, Visuals, vec2,
 };
 
 pub const SHELF: Color32 = Color32::from_rgb(0x17, 0x28, 0x2E);
@@ -112,4 +112,18 @@ pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool, width: f32) -> Res
         .fill(AMBER)
         .min_size(vec2(width, 38.0));
     ui.add_enabled(enabled, button)
+}
+
+/// Yan panellerin ortak zemini.
+pub fn side_frame() -> Frame {
+    Frame::new().fill(SIDE).inner_margin(Margin::same(16))
+}
+
+/// Kenar çubuğundaki satır; sağında isteğe bağlı sayı bulunur.
+pub fn nav_button(ui: &mut Ui, selected: bool, label: &str, count: Option<usize>) -> Response {
+    let mut button = Button::selectable(selected, label).min_size(vec2(ui.available_width(), 34.0));
+    if let Some(count) = count {
+        button = button.right_text(RichText::new(count.to_string()).color(MUTED));
+    }
+    ui.add(button)
 }
