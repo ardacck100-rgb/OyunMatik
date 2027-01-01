@@ -33,10 +33,11 @@ use crate::ui::deals::{self, DealsView};
 use crate::ui::dialogs::{Confirm, Confirmed, Dialog, GameForm, Outcome};
 use crate::ui::journal::{self, JournalView};
 use crate::ui::library::{Action, Input, LauncherState, LibraryView};
-use crate::ui::settings::{self, SettingsView};
+use crate::ui::settings::{self, SettingsView, UpdateState};
 use crate::ui::sidebar::{self, Screen};
 use crate::ui::theme;
 use crate::ui::viewer;
+use crate::update::{self, Installed};
 use crate::worker::{self, Job, Progress, Worker};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
@@ -87,6 +88,9 @@ pub struct App {
     checking_prices: bool,
     testing_key: bool,
     price_problem: Option<String>,
+    updater: Sender<update::Command>,
+    /// Kurulan yeni sürüm; çıkarken başlatılır.
+    installed: Option<Installed>,
     /// Son bildirime tıklanınca açılacak ekran.
     notified_screen: Screen,
     events: Events,
@@ -159,6 +163,10 @@ impl App {
                 events.send(Event::Prices(update));
             })
         };
+        let updater = {
+            let events = events.clone();
+            update::start(move |progress| events.send(Event::Update(progress)))
+        };
         {
             let events = events.clone();
             thread::spawn(move || {
@@ -201,6 +209,8 @@ impl App {
             checking_prices: false,
             testing_key: false,
             price_problem: None,
+            updater,
+            installed: None,
             notified_screen: Screen::Library,
             events,
             inbox,
@@ -387,6 +397,7 @@ impl App {
                 }
             }
             Event::Prices(update) => self.handle_prices(update),
+            Event::Update(progress) => self.handle_update(progress, ctx),
             Event::TimeRecorded => self.reload_journal(),
             Event::ScreenshotsStored {
                 game_id,
@@ -511,7 +522,7 @@ impl App {
         }
     }
 
-    fn run_settings(&mut self, action: settings::Action) {
+    fn run_settings(&mut self, action: settings::Action, ctx: &Context) {
         match action {
             settings::Action::SetAutostart(enabled) => {
                 if let Err(error) = autostart::set_enabled(enabled) {
@@ -538,7 +549,92 @@ impl App {
                     Err(error) => self.error(error.to_string()),
                 }
             }
+            settings::Action::CheckUpdate => {
+                let _ = self.updater.send(update::Command::Check);
+            }
+            settings::Action::DownloadUpdate(release) => {
+                self.settings.update = UpdateState::Downloading(release.clone(), 0);
+                let _ = self.updater.send(update::Command::Download(release));
+            }
+            settings::Action::InstallUpdate(file) => self.install_update(&file, ctx),
+            settings::Action::OpenReleases => self.open_url(update::RELEASES_PAGE.to_owned()),
             settings::Action::OpenKeyPage => self.open_url(itad::KEY_PAGE.to_owned()),
+        }
+    }
+
+    /// Güncellemeden sonraki ilk açılışta.
+    pub fn show_updated(&mut self) {
+        self.info(format!(
+            "Oyun Merkezi {} sürümüne güncellendi",
+            update::CURRENT
+        ));
+    }
+
+    fn handle_update(&mut self, progress: update::Progress, ctx: &Context) {
+        use update::Progress;
+        let state = &mut self.settings.update;
+        match progress {
+            // Bulunmuş bir sürüm varken yapılan denetim ekranı değiştirmez.
+            Progress::Checking if state.release().is_none() => *state = UpdateState::Checking,
+            Progress::Checking => {}
+            Progress::Checked(_) if matches!(state, UpdateState::Downloaded(..)) => {}
+            Progress::Checked(Ok(Some(release))) => {
+                let version = release.version.to_string();
+                *state = UpdateState::Available(release);
+                let key = format!("update_notified:{version}");
+                if self.hidden && self.db.mark_once(&key).unwrap_or(false) {
+                    self.notify(
+                        &format!("Oyun Merkezi {version} yayımlandı"),
+                        "Görmek ve kurmak için tıklayın.",
+                        Screen::Settings,
+                    );
+                }
+            }
+            Progress::Checked(Ok(None)) => *state = UpdateState::Current,
+            Progress::Checked(Err(problem)) => {
+                if state.release().is_none() {
+                    *state = UpdateState::CheckFailed(problem);
+                }
+            }
+            Progress::Downloading(percent) => {
+                if let UpdateState::Downloading(_, shown) = state {
+                    *shown = percent;
+                }
+            }
+            Progress::Downloaded(result) => {
+                let Some(release) = state.release().cloned() else {
+                    return;
+                };
+                match result {
+                    Ok(file) => {
+                        *state = UpdateState::Downloaded(release, file.clone());
+                        self.install_update(&file, ctx);
+                    }
+                    Err(problem) => *state = UpdateState::Failed(release, problem),
+                }
+            }
+        }
+    }
+
+    /// İndirilen sürümü yerine koyar ve uygulamayı yeniden başlatmak için kapatır.
+    fn install_update(&mut self, file: &Path, ctx: &Context) {
+        // İndirme sürerken yazılmaya başlanmış bir şey yeniden başlatmayla kaybolmasın.
+        if self.dialog.is_some() || self.library.journal.unsaved().next().is_some() {
+            self.info(
+                "Yeni sürüm indirildi. Yazdığınızı kaydedip Ayarlar'dan kurulumu tamamlayın.",
+            );
+            return;
+        }
+        match update::install(file) {
+            Ok(installed) => {
+                self.installed = Some(installed);
+                self.close(ctx);
+            }
+            Err(problem) => {
+                if let Some(release) = self.settings.update.release().cloned() {
+                    self.settings.update = UpdateState::Failed(release, problem);
+                }
+            }
         }
     }
 
@@ -609,6 +705,10 @@ impl App {
                 return;
             }
         }
+        self.close(ctx);
+    }
+
+    fn close(&mut self, ctx: &Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1254,7 +1354,10 @@ impl eframe::App for App {
         let mut settings_action = None;
         ui.scope_builder(content, |ui| {
             let library = &mut self.library;
-            sidebar::show(ui, &mut self.screen, library, &input, self.wishes.len());
+            let release = self.settings.update.release();
+            let new_version = release.map(|release| release.version.to_string());
+            let wishes = self.wishes.len();
+            sidebar::show(ui, &mut self.screen, library, &input, wishes, new_version);
             match self.screen {
                 Screen::Library => {
                     library_action = library.show(ui, &input, &mut self.images);
@@ -1293,7 +1396,7 @@ impl eframe::App for App {
             self.run_deals(action);
         }
         if let Some(action) = settings_action {
-            self.run_settings(action);
+            self.run_settings(action, &ctx);
         }
         self.show_viewer(&ctx);
         self.show_dialog(&ctx, frame);
@@ -1304,5 +1407,14 @@ impl eframe::App for App {
         self.monitor.finish();
         // Başlamış bir yedekleme ya da geri yükleme yarıda kesilmez.
         self.worker.finish();
+        if let Some(installed) = &self.installed
+            && let Err(problem) = installed.launch(self.hidden)
+        {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Oyun Merkezi")
+                .set_description(problem)
+                .show();
+        }
     }
 }

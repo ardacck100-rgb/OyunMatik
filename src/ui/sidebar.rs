@@ -19,6 +19,7 @@ pub fn show(
     library: &mut LibraryView,
     input: &Input<'_>,
     wish_count: usize,
+    new_version: Option<String>,
 ) {
     Panel::left("kenar")
         .resizable(false)
@@ -47,6 +48,12 @@ pub fn show(
                 let selected = *screen == Screen::Settings;
                 if theme::nav_button(ui, selected, "Ayarlar", None).clicked() {
                     *screen = Screen::Settings;
+                }
+                if let Some(version) = new_version {
+                    let label = format!("Yeni sürüm: {version}");
+                    if theme::nav_button(ui, false, &label, None).clicked() {
+                        *screen = Screen::Settings;
+                    }
                 }
                 for launcher in input.launchers.iter().rev().filter(|l| !l.found) {
                     let text = format!("{} bu bilgisayarda bulunamadı", launcher.source.label());

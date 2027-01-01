@@ -7,6 +7,7 @@ use eframe::egui::Context;
 
 use crate::prices::Update;
 use crate::screenshots::Stored;
+use crate::update;
 use crate::worker::Progress;
 
 pub enum Event {
@@ -14,6 +15,7 @@ pub enum Event {
     Running(HashSet<i64>),
     Backup(Progress),
     Prices(Update),
+    Update(update::Progress),
     /// Günlüğe oynama süresi yazıldı.
     TimeRecorded,
     /// Görüntüler kopyalandı, günlüğe eklenebilir.

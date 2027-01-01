@@ -1,0 +1,1 @@
+- Oyun Merkezi artık kendini güncelliyor: yeni sürüm çıkınca haber verir, onayınızla indirip kurar.

@@ -1,0 +1,54 @@
+# Her gönderimde Windows'ta testleri çalıştırır ve programı derler.
+# "v1.2.3" biçiminde bir etiket gönderilince programı sürüm olarak yayımlar.
+name: Derleme ve yayın
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  derle:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Etiket ile program sürümü aynı mı?
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Testler
+        run: cargo test --locked
+      - name: İnternet bağlantısı testleri
+        run: cargo test --locked -- --ignored
+      - name: Programı derle
+        run: cargo build --release --locked
+      - name: Dosyayı adlandır
+        shell: bash
+        run: cp target/release/oyun-merkezi.exe OyunMerkezi.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OyunMerkezi
+          path: OyunMerkezi.exe
+          if-no-files-found: error
+
+  yayimla:
+    if: github.ref_type == 'tag'
+    needs: derle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: OyunMerkezi
+      - name: Sürümü yayımla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" OyunMerkezi.exe --verify-tag
+          --title "Oyun Merkezi ${GITHUB_REF_NAME#v}" --notes-file SURUM_NOTLARI.md

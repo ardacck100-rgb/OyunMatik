@@ -1,21 +1,59 @@
 //! Ayarlar ekranı.
 
-use eframe::egui::{CentralPanel, Checkbox, Frame, Margin, RichText, ScrollArea, TextEdit, Ui};
+use std::path::PathBuf;
+
+use eframe::egui::{
+    Button, CentralPanel, Checkbox, Frame, Label, Margin, ProgressBar, RichText, ScrollArea,
+    TextEdit, Ui,
+};
 
 use super::theme;
 use crate::prices::CHECK_HOURS;
+use crate::update::{self, Release};
 
 pub enum Action {
     SetAutostart(bool),
     /// Boş metin kayıtlı anahtarı siler.
     SaveKey(String),
     OpenKeyPage,
+    CheckUpdate,
+    DownloadUpdate(Release),
+    /// İndirilen sürümü kurup yeniden başlatır.
+    InstallUpdate(PathBuf),
+    OpenReleases,
+}
+
+/// Program güncellemesinin durumu.
+pub enum UpdateState {
+    Checking,
+    Current,
+    Available(Release),
+    Downloading(Release, u8),
+    Downloaded(Release, PathBuf),
+    /// Yeni sürüme bakılamadı.
+    CheckFailed(String),
+    /// Bulunan sürüm indirilemedi ya da kurulamadı.
+    Failed(Release, String),
+}
+
+impl UpdateState {
+    /// Bulunan yeni sürüm
+    pub fn release(&self) -> Option<&Release> {
+        match self {
+            Self::Available(release)
+            | Self::Downloading(release, _)
+            | Self::Downloaded(release, _)
+            | Self::Failed(release, _) => Some(release),
+            Self::Checking | Self::Current | Self::CheckFailed(_) => None,
+        }
+    }
 }
 
 pub struct SettingsView {
     key: String,
     saved_key: String,
     pub autostart: bool,
+    pub update: UpdateState,
 }
 
 impl SettingsView {
@@ -25,6 +63,7 @@ impl SettingsView {
             key: saved_key.clone(),
             saved_key,
             autostart,
+            update: UpdateState::Checking,
         }
     }
 
@@ -96,10 +135,69 @@ impl SettingsView {
                 });
 
                 ui.add_space(24.0);
-                hint(ui, concat!("Oyun Merkezi ", env!("CARGO_PKG_VERSION")));
+                self.show_update(ui, &mut action);
             });
         });
         action
+    }
+
+    fn show_update(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        ui.label(RichText::new("Program güncellemesi").font(theme::bold(16.0)));
+        hint(ui, &format!("Kullandığınız sürüm: {}", update::CURRENT));
+        if let Some(release) = self.update.release() {
+            ui.label(format!("{} sürümü yayımlandı.", release.version));
+            if !release.notes.is_empty() {
+                ui.add(Label::new(RichText::new(&release.notes).color(theme::MUTED)).wrap());
+            }
+        }
+        match &self.update {
+            UpdateState::Checking => {
+                ui.add_enabled(false, Button::new("Bakılıyor…"));
+            }
+            UpdateState::Current => {
+                ui.label("En yeni sürümü kullanıyorsunuz.");
+                check_button(ui, action);
+            }
+            UpdateState::CheckFailed(problem) => {
+                ui.label(RichText::new(problem).color(theme::DANGER));
+                check_button(ui, action);
+            }
+            UpdateState::Available(release) => {
+                if theme::primary_button(ui, "Güncelle ve yeniden başlat", true, 230.0).clicked()
+                {
+                    *action = Some(Action::DownloadUpdate(release.clone()));
+                }
+                hint(ui, "Oyunlarınız, yedekleriniz ve günlüğünüz korunur.");
+            }
+            UpdateState::Downloading(_, percent) => {
+                let fraction = f32::from(*percent) / 100.0;
+                let bar = ProgressBar::new(fraction).fill(theme::MUTED);
+                ui.add(bar.desired_height(8.0));
+                hint(ui, &format!("İndiriliyor: %{percent}"));
+            }
+            UpdateState::Downloaded(_, file) => {
+                if theme::primary_button(ui, "Yeniden başlat ve kur", true, 230.0).clicked() {
+                    *action = Some(Action::InstallUpdate(file.clone()));
+                }
+            }
+            UpdateState::Failed(release, problem) => {
+                ui.label(RichText::new(problem).color(theme::DANGER));
+                ui.horizontal(|ui| {
+                    if ui.button("Yeniden dene").clicked() {
+                        *action = Some(Action::DownloadUpdate(release.clone()));
+                    }
+                    if ui.button("Sürüm sayfasını aç").clicked() {
+                        *action = Some(Action::OpenReleases);
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn check_button(ui: &mut Ui, action: &mut Option<Action>) {
+    if ui.button("Yeni sürüm var mı bak").clicked() {
+        *action = Some(Action::CheckUpdate);
     }
 }
 

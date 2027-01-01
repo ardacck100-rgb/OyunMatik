@@ -24,13 +24,17 @@ mod screenshots;
 mod text;
 mod tray;
 mod ui;
+mod update;
 mod worker;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use eframe::egui;
 
 const APP_NAME: &str = "Oyun Merkezi";
+/// Güncellemeden sonra eski sürümün kapanması için tanınan süre
+const OLD_VERSION_WAIT: Duration = Duration::from_secs(60);
 
 fn main() {
     if let Err(message) = run() {
@@ -44,10 +48,18 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let background = std::env::args().any(|arg| arg == autostart::BACKGROUND_FLAG);
-    let Some(instance) = instance::acquire(!background) else {
+    let has_flag = |flag: &str| std::env::args().any(|arg| arg == flag);
+    let background = has_flag(autostart::BACKGROUND_FLAG);
+    let updated = has_flag(update::UPDATED_FLAG);
+    let wait = if updated {
+        OLD_VERSION_WAIT
+    } else {
+        Duration::ZERO
+    };
+    let Some(instance) = instance::acquire(!background, wait) else {
         return Ok(()); // Uygulama zaten çalışıyor.
     };
+    update::clean_up();
     autostart::repair();
     let data_dir = data_dir()?;
     let open_db = || db::Db::open(&data_dir.join("oyunmerkezi.db")).map_err(|e| e.to_string());
@@ -78,7 +90,10 @@ fn run() -> Result<(), String> {
         APP_NAME,
         options,
         Box::new(|cc| {
-            let app = app::App::new(&cc.egui_ctx, databases, data_dir, instance, background);
+            let mut app = app::App::new(&cc.egui_ctx, databases, data_dir, instance, background);
+            if updated {
+                app.show_updated();
+            }
             Ok(Box::new(app))
         }),
     )
