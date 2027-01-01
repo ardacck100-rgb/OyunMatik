@@ -1,1 +1,40 @@
-# OyunMatik
+# Oyun Merkezi
+
+Windows için oyun kütüphanesi. Rust, egui/eframe ve SQLite ile yazılmıştır.
+
+## Aşamalar
+
+- [x] **Kütüphane:** Kurulu Steam ve Epic Games oyunlarını bulur, elle oyun eklemeye izin verir.
+- [ ] **Kayıt Yedekleyici:** Oyun kapanınca tarihli yedek alır, geri yükler.
+- [ ] **İndirim Takibi:** IsThereAnyDeal ile istek listesindeki fiyatları izler.
+- [ ] **Oyun Günlüğü:** Oynama süresi, not ve ekran görüntüsü saklar.
+
+## Derleme
+
+1. [Rust](https://rustup.rs)'ı kurun. Kurulum sırasında istenen Visual Studio C++ Build Tools ve
+   Windows SDK gereklidir; SQLite ve uygulama ikonu bunlarla derlenir.
+2. Proje klasöründe çalıştırın:
+
+   ```
+   cargo run --release
+   ```
+
+Hazır dosya `target\release\oyun-merkezi.exe` konumundadır; tek başına çalışır, kurulum istemez.
+
+Testler için: `cargo test`
+
+Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yeterlidir:
+`cargo build --release --target x86_64-pc-windows-gnu`
+
+## Kullanım
+
+- Oyunlar açılışta taranır; `F5` yeniden tarar, `Ctrl+F` arama kutusuna gider.
+- Kutuya bir kez tıklamak oyunu seçer, çift tıklamak başlatır.
+- Diskten kaldırılan mağaza oyunları silinmez, "Kurulu olmayanlar" listesine geçer.
+
+Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db` ve seçtiğiniz kapakların
+kopyaları (`kapaklar`).
+
+## Lisans notu
+
+Arayüzde SIL Open Font License ile dağıtılan Barlow yazı tipi kullanılır (`assets/fonts/OFL.txt`).
