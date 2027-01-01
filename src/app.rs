@@ -1,5 +1,6 @@
 //! Uygulama durumu: veritabanı, arka plan işleri ve ekranlar.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
@@ -7,16 +8,24 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Context, Frame, Id, Layout, Margin, Panel, RichText, Ui, UiBuilder,
+    ViewportCommand,
 };
 
+use crate::backup::Snapshot;
 use crate::covers::{self, Covers};
-use crate::db::{Db, DbError, Game, SyncSummary};
+use crate::db::{Backup, BackupKind, Db, DbError, Game, SyncSummary};
+use crate::events::{Event, Events};
+use crate::folders;
+use crate::instance::Instance;
 use crate::launch;
+use crate::monitor::{self, Matcher};
 use crate::scan::{self, SourceScan};
-use crate::text::fold;
-use crate::ui::dialogs::{Dialog, GameForm, Outcome};
+use crate::text::{fold, format_date, format_size};
+use crate::tray::{Tray, TrayEvent};
+use crate::ui::dialogs::{Confirm, Confirmed, Dialog, GameForm, Outcome};
 use crate::ui::library::{Action, Input, LauncherState, LibraryView};
 use crate::ui::theme;
+use crate::worker::{self, Job, Progress, Worker};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -30,30 +39,90 @@ pub struct App {
     db: Db,
     data_dir: PathBuf,
     games: Vec<Game>,
+    backups: Vec<Backup>,
+    running: HashSet<i64>,
+    busy: HashSet<i64>,
     launchers: Vec<LauncherState>,
     library: LibraryView,
     covers: Covers,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     scan: Option<Receiver<Vec<SourceScan>>>,
-    /// Arka planda çalışan başlatma işlerinden gelen hatalar.
-    errors: (Sender<String>, Receiver<String>),
+    events: Events,
+    inbox: Receiver<Event>,
+    /// Süreç izleyicisine güncel oyun listesini iletir.
+    watch_list: Sender<Vec<Matcher>>,
+    worker: Worker,
+    /// Simge eklenemediyse yoktur; o zaman pencereyi kapatmak uygulamadan çıkar.
+    tray: Option<Tray>,
+    hidden: bool,
+    quitting: bool,
 }
 
 impl App {
-    pub fn new(ctx: &Context, db: Db, data_dir: PathBuf) -> Self {
+    /// Yedekleme işçisi kendi veritabanı bağlantısını (`worker_db`) kullanır.
+    pub fn new(
+        ctx: &Context,
+        db: Db,
+        worker_db: Db,
+        data_dir: PathBuf,
+        instance: Instance,
+    ) -> Self {
         theme::install(ctx);
+        let (sender, inbox) = channel();
+        let events = Events::new(sender, ctx.clone());
+
+        let worker = {
+            let events = events.clone();
+            Worker::start(worker_db, backups_dir(&data_dir), move |progress| {
+                events.send(Event::Backup(progress));
+            })
+        };
+        // Kapanan oyun doğrudan işçiye bildirilir; yedek arayüzü beklemez.
+        let watch_list = {
+            let (events, jobs) = (events.clone(), worker.queue());
+            monitor::start(
+                move |running| events.send(Event::Running(running)),
+                move |game_id| {
+                    let kind = BackupKind::Auto;
+                    let _ = jobs.send(Job::Backup { game_id, kind });
+                },
+            )
+        };
+        let tray = {
+            let events = events.clone();
+            Tray::start(move |event| {
+                events.send(match event {
+                    TrayEvent::Show => Event::ShowWindow,
+                    TrayEvent::Quit => Event::Quit,
+                });
+            })
+        };
+        {
+            let events = events.clone();
+            instance.on_show_request(move || events.send(Event::ShowWindow));
+        }
+
         let mut app = Self {
             db,
             data_dir,
             games: Vec::new(),
+            backups: Vec::new(),
+            running: HashSet::new(),
+            busy: HashSet::new(),
             launchers: Vec::new(),
             library: LibraryView::new(),
             covers: Covers::new(ctx),
             dialog: None,
             notice: None,
             scan: None,
-            errors: channel(),
+            events,
+            inbox,
+            watch_list,
+            worker,
+            tray,
+            hidden: false,
+            quitting: false,
         };
         app.reload();
         app.start_scan(ctx);
@@ -68,6 +137,12 @@ impl App {
             }
             Err(error) => self.error(error.to_string()),
         }
+        match self.db.backups() {
+            Ok(backups) => self.backups = backups,
+            Err(error) => self.error(error.to_string()),
+        }
+        let installed = self.games.iter().filter(|game| game.installed);
+        let _ = self.watch_list.send(installed.map(Matcher::new).collect());
     }
 
     fn start_scan(&mut self, ctx: &Context) {
@@ -141,20 +216,103 @@ impl App {
         }
     }
 
-    /// İşi arayüzü bekletmeden yapar; hata olursa alt çubukta gösterir.
-    fn in_background(
-        &self,
-        ctx: &Context,
-        job: impl FnOnce() -> Result<(), String> + Send + 'static,
-    ) {
-        let sender = self.errors.0.clone();
-        let ctx = ctx.clone();
+    /// İşi arayüzü bekletmeden yapar; sonucunu alt çubukta gösterir.
+    fn in_background(&self, job: impl FnOnce() -> Option<Event> + Send + 'static) {
+        let events = self.events.clone();
         thread::spawn(move || {
-            if let Err(error) = job() {
-                let _ = sender.send(error);
-                ctx.request_repaint();
+            if let Some(event) = job() {
+                events.send(event);
             }
         });
+    }
+
+    fn handle_event(&mut self, event: Event, ctx: &Context) {
+        match event {
+            Event::Running(running) => self.running = running,
+            Event::Backup(Progress::Started { game_id }) => {
+                self.busy.insert(game_id);
+            }
+            Event::Backup(Progress::Finished { game_id, outcome }) => {
+                self.busy.remove(&game_id);
+                self.reload();
+                let (title, text) = match outcome {
+                    worker::Outcome::Quiet => return,
+                    worker::Outcome::Done(text) => {
+                        self.info(text.as_str());
+                        ("Oyun Merkezi", text)
+                    }
+                    worker::Outcome::Failed(text) => {
+                        self.error(text.as_str());
+                        ("Kayıt yedeği sorunu", text)
+                    }
+                };
+                let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+                if self.hidden || !focused {
+                    self.notify(title, &text);
+                }
+            }
+            Event::Info(text) => self.info(text),
+            Event::Error(text) => self.error(text),
+            Event::ShowWindow => {
+                self.hidden = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            Event::Quit => self.quit(ctx),
+        }
+    }
+
+    fn notify(&self, title: &str, text: &str) {
+        if let Some(tray) = &self.tray {
+            tray.notify(title, text);
+        }
+    }
+
+    /// Pencerenin kapatma düğmesi uygulamayı tepsiye indirir.
+    fn handle_close(&mut self, ctx: &Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if self.tray.is_none() {
+            self.quit(ctx);
+            return;
+        }
+        self.hidden = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if self.db.mark_once("tray_hint").unwrap_or(false) {
+            self.notify(
+                "Oyun Merkezi tepside çalışıyor",
+                "Oyunlar kapanınca kayıtları yedeklemeye devam eder. Çıkmak için simgeye sağ tıklayın.",
+            );
+        }
+    }
+
+    fn quit(&mut self, ctx: &Context) {
+        let open: Vec<_> = self
+            .games
+            .iter()
+            .filter(|game| game.save_dir.is_some() && self.running.contains(&game.id))
+            .map(|game| game.name.as_str())
+            .collect();
+        if !open.is_empty() {
+            let answer = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Oyun Merkezi")
+                .set_description(format!(
+                    "{} hâlâ açık. Şimdi çıkarsanız oyun kapandığında kayıtları yedeklenmez.\n\nYine de çıkılsın mı?",
+                    open.join(", ")
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            if answer != rfd::MessageDialogResult::Yes {
+                return;
+            }
+        }
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     fn run(&mut self, action: Action, ctx: &Context, frame: &eframe::Frame) {
@@ -165,12 +323,12 @@ impl App {
             Action::Play(id) => {
                 if let Some(game) = find(id) {
                     self.info(format!("{} başlatılıyor", game.name));
-                    self.in_background(ctx, move || launch::start(&game));
+                    self.in_background(move || launch::start(&game).err().map(Event::Error));
                 }
             }
             Action::OpenFolder(id) => {
                 if let Some(game) = find(id) {
-                    self.in_background(ctx, move || launch::open_folder(&game.install_dir));
+                    self.open_folder(game.install_dir);
                 }
             }
             Action::SetHidden(id, hidden) => {
@@ -181,13 +339,156 @@ impl App {
                 self.dialog = find(id).map(|game| Dialog::Game(GameForm::edit(&game)));
             }
             Action::RemoveGame(id) => {
-                self.dialog = find(id).map(|game| Dialog::ConfirmRemove {
-                    id,
-                    name: game.name,
-                });
+                if let Some(game) = find(id) {
+                    self.confirm_remove(&game);
+                }
             }
             Action::PickCover(id) => self.pick_cover(id, frame),
             Action::ResetCover(id) => self.set_cover(id, None),
+            Action::PickSaveDir(id) => {
+                if let Some(game) = find(id) {
+                    self.pick_save_dir(&game, frame);
+                }
+            }
+            Action::StopBackups(id) => {
+                let result = self.db.set_save_dir(id, None);
+                self.finish(result);
+            }
+            Action::BackUpNow(game_id) => {
+                let kind = BackupKind::Manual;
+                self.start_job(game_id, Job::Backup { game_id, kind });
+            }
+            Action::OpenBackups(id) => {
+                let newest = self.backups.iter().find(|backup| backup.game_id == id);
+                if let Some(folder) = newest.and_then(|backup| backup.path.parent()) {
+                    self.open_folder(folder.to_path_buf());
+                }
+            }
+            Action::RestoreBackup(id) => self.confirm_restore(id),
+            Action::DeleteBackup(id) => {
+                if let Some(backup) = self.backups.iter().find(|backup| backup.id == id) {
+                    self.dialog = Some(Dialog::Confirm(Confirm {
+                        title: "Yedeği sil",
+                        text: format!(
+                            "{} tarihli yedek kalıcı olarak silinsin mi? Oyunun şu anki kayıtları değişmez.",
+                            format_date(backup.created_at)
+                        ),
+                        warnings: Vec::new(),
+                        button: "Yedeği sil",
+                        action: Confirmed::DeleteBackup {
+                            game_id: backup.game_id,
+                            backup_id: id,
+                        },
+                    }));
+                }
+            }
+        }
+    }
+
+    fn start_job(&mut self, game_id: i64, job: Job) {
+        self.busy.insert(game_id);
+        let _ = self.worker.queue().send(job);
+    }
+
+    fn open_folder(&self, folder: PathBuf) {
+        self.in_background(move || launch::open_folder(&folder).err().map(Event::Error));
+    }
+
+    fn confirm_remove(&mut self, game: &Game) {
+        let mut text = format!(
+            "{} kütüphaneden kaldırılsın mı? Oyunun diskteki dosyalarına dokunulmaz.",
+            game.name
+        );
+        let mut backups = self.backups.iter().filter(|b| b.game_id == game.id);
+        let warnings = backups
+            .next()
+            .and_then(|backup| backup.path.parent())
+            .map(|folder| {
+                format!(
+                    "Kayıt yedekleri listeden çıkar ama silinmez. Yerleri: {}",
+                    folder.display()
+                )
+            });
+        if warnings.is_none() && game.save_dir.is_some() {
+            text.push_str(" Kayıtları artık yedeklenmez.");
+        }
+        self.dialog = Some(Dialog::Confirm(Confirm {
+            title: "Kütüphaneden kaldır",
+            text,
+            warnings: warnings.into_iter().collect(),
+            button: "Kaldır",
+            action: Confirmed::RemoveGame(game.id),
+        }));
+    }
+
+    fn confirm_restore(&mut self, backup_id: i64) {
+        let Some(backup) = self.backups.iter().find(|backup| backup.id == backup_id) else {
+            return;
+        };
+        let Some(game) = self.games.iter().find(|game| game.id == backup.game_id) else {
+            return;
+        };
+        let mut warnings = Vec::new();
+        if game.save_dir.as_ref() != Some(&backup.source_dir) {
+            warnings.push(format!(
+                "Bu yedek başka bir klasörden alınmış: {}",
+                backup.source_dir.display()
+            ));
+        }
+        if game.launch_uri.is_some() {
+            warnings.push(format!(
+                "Bulut kaydı açıksa {} oyunu açarken hangi kaydın kullanılacağını sorabilir. \
+                 Bu bilgisayardaki kaydı seçin.",
+                game.source.label()
+            ));
+        }
+        self.dialog = Some(Dialog::Confirm(Confirm {
+            title: "Kaydı geri yükle",
+            text: format!(
+                "{} kayıtları {} tarihli yedeğe döndürülsün mü? Şu anki kayıtlar önce ayrıca yedeklenir.",
+                game.name,
+                format_date(backup.created_at)
+            ),
+            warnings,
+            button: "Geri yükle",
+            action: Confirmed::Restore {
+                game_id: game.id,
+                backup_id,
+            },
+        }));
+    }
+
+    fn pick_save_dir(&mut self, game: &Game, frame: &eframe::Frame) {
+        let mut picker = rfd::FileDialog::new()
+            .set_title(format!("{} kayıt klasörünü seç", game.name))
+            .set_parent(frame);
+        let start = game.save_dir.clone().filter(|dir| dir.is_dir());
+        if let Some(dir) = start.or_else(folders::usual_save_location) {
+            picker = picker.set_directory(dir);
+        }
+        let Some(dir) = picker.pick_folder() else {
+            return;
+        };
+        if let Err(problem) = folders::check_save_dir(&dir, &game.install_dir, &self.data_dir) {
+            self.error(problem);
+            return;
+        }
+        let result = self.db.set_save_dir(game.id, Some(&dir));
+        let saved = result.is_ok();
+        self.finish(result);
+        if saved {
+            // Yanlış klasör seçildiyse boyutundan anlaşılır.
+            self.in_background(move || {
+                Some(match Snapshot::read(&dir) {
+                    Ok(Some(found)) => Event::Info(format!(
+                        "Kayıt klasörü seçildi: {} dosya, {}",
+                        found.file_count(),
+                        format_size(found.size())
+                    )),
+                    Ok(None) => Event::Error(format!("Klasör bulunamadı: {}", dir.display())),
+                    Err(error) => Event::Error(format!("Bu klasör yedeklenemez. {error}.")),
+                })
+            });
         }
     }
 
@@ -268,16 +569,28 @@ impl App {
                     }
                 }
             }
-            Outcome::Remove(id) => {
+            Outcome::Confirmed(confirmed) => {
                 self.dialog = None;
-                let cover = self.custom_cover(id);
-                let result = self.db.delete_manual(id);
-                if result.is_ok() {
-                    self.discard_cover(cover);
+                match confirmed {
+                    Confirmed::RemoveGame(id) => self.remove_game(id),
+                    Confirmed::Restore { game_id, backup_id } => {
+                        self.start_job(game_id, Job::Restore { game_id, backup_id });
+                    }
+                    Confirmed::DeleteBackup { game_id, backup_id } => {
+                        self.start_job(game_id, Job::Delete { game_id, backup_id });
+                    }
                 }
-                self.finish(result);
             }
         }
+    }
+
+    fn remove_game(&mut self, id: i64) {
+        let cover = self.custom_cover(id);
+        let result = self.db.delete_manual(id);
+        if result.is_ok() {
+            self.discard_cover(cover);
+        }
+        self.finish(result);
     }
 
     fn notice_bar(&mut self, ui: &mut Ui) {
@@ -307,6 +620,10 @@ impl App {
     }
 }
 
+fn backups_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("yedekler")
+}
+
 fn summary_text(summary: SyncSummary) -> String {
     match (summary.added, summary.removed) {
         (0, 0) => "Kütüphane güncel".to_owned(),
@@ -321,9 +638,10 @@ fn summary_text(summary: SyncSummary) -> String {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
-        while let Ok(error) = self.errors.1.try_recv() {
-            self.error(error);
+        while let Ok(event) = self.inbox.try_recv() {
+            self.handle_event(event, ctx);
         }
+        self.handle_close(ctx);
         if let Some(expires) = self.notice.as_ref().and_then(|notice| notice.expires) {
             match expires.checked_duration_since(Instant::now()) {
                 Some(left) => ctx.request_repaint_after(left),
@@ -340,6 +658,9 @@ impl eframe::App for App {
         let input = Input {
             games: &self.games,
             launchers: &self.launchers,
+            backups: &self.backups,
+            running: &self.running,
+            busy: &self.busy,
             scanning: self.scan.is_some(),
         };
         // egui'nin otomatik kimlikleri önceki bileşen sayısına bağlıdır. Sabit
@@ -355,5 +676,10 @@ impl eframe::App for App {
             self.run(action, &ctx, frame);
         }
         self.show_dialog(&ctx, frame);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Başlamış bir yedekleme ya da geri yükleme yarıda kesilmez.
+        self.worker.finish();
     }
 }

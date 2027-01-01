@@ -5,7 +5,7 @@ Windows için oyun kütüphanesi. Rust, egui/eframe ve SQLite ile yazılmıştı
 ## Aşamalar
 
 - [x] **Kütüphane:** Kurulu Steam ve Epic Games oyunlarını bulur, elle oyun eklemeye izin verir.
-- [ ] **Kayıt Yedekleyici:** Oyun kapanınca tarihli yedek alır, geri yükler.
+- [x] **Kayıt Yedekleyici:** Oyun kapanınca tarihli yedek alır, geri yükler.
 - [ ] **İndirim Takibi:** IsThereAnyDeal ile istek listesindeki fiyatları izler.
 - [ ] **Oyun Günlüğü:** Oynama süresi, not ve ekran görüntüsü saklar.
 
@@ -31,9 +31,20 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 - Oyunlar açılışta taranır; `F5` yeniden tarar, `Ctrl+F` arama kutusuna gider.
 - Kutuya bir kez tıklamak oyunu seçer, çift tıklamak başlatır.
 - Diskten kaldırılan mağaza oyunları silinmez, "Kurulu olmayanlar" listesine geçer.
+- Pencereyi kapatmak uygulamayı tepsiye indirir. Çıkmak için tepsi simgesine sağ tıklayın.
 
-Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db` ve seçtiğiniz kapakların
-kopyaları (`kapaklar`).
+### Kayıt yedekleri
+
+- Oyunu seçip "Kayıtlar" bölümünden kayıt klasörünü belirtin. Oyun Merkezi açıkken (tepsideyken de)
+  oyun kapandıktan yaklaşık 10 saniye sonra yedek alınır. Kayıt değişmemişse yeni yedek oluşmaz.
+- Otomatik yedeklerin son 10'u tutulur. Elle alınanlar ve geri yükleme öncesi yedekler siz
+  silmedikçe kalır.
+- Geri yükleme, mevcut kaydı önce ayrıca yedekler; bu yedek alınamazsa kayda dokunmaz. Klasör
+  yedekle birebir aynı olur, yani yedekte olmayan dosyalar silinir.
+- Yedekler sıradan klasörlerdir; gerekirse elle de kopyalanabilir.
+
+Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`)
+ve seçtiğiniz kapakların kopyaları (`kapaklar`).
 
 ## Lisans notu
 

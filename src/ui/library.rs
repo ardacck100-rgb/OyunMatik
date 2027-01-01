@@ -1,5 +1,7 @@
 //! Kütüphane ekranı: filtreler, oyun rafı ve seçili oyunun paneli.
 
+use std::collections::HashSet;
+
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
     Margin, Modifiers, Panel, Pos2, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke,
@@ -8,10 +10,11 @@ use eframe::egui::{
     vec2,
 };
 
+use super::details::{self, Tab};
 use super::theme;
 use crate::covers::Covers;
-use crate::db::{Game, Source};
-use crate::text::{fold, format_size};
+use crate::db::{Backup, Game, Source};
+use crate::text::fold;
 
 /// Kullanıcının ekranda istediği işlem; `App` tarafından yerine getirilir.
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +28,13 @@ pub enum Action {
     RemoveGame(i64),
     PickCover(i64),
     ResetCover(i64),
+    PickSaveDir(i64),
+    StopBackups(i64),
+    BackUpNow(i64),
+    OpenBackups(i64),
+    /// Yedeğin kimliği
+    RestoreBackup(i64),
+    DeleteBackup(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +81,11 @@ pub struct LauncherState {
 pub struct Input<'a> {
     pub games: &'a [Game],
     pub launchers: &'a [LauncherState],
+    pub backups: &'a [Backup],
+    /// Şu anda çalışan oyunlar.
+    pub running: &'a HashSet<i64>,
+    /// Yedeği alınan ya da geri yüklenen oyunlar.
+    pub busy: &'a HashSet<i64>,
     pub scanning: bool,
 }
 
@@ -78,6 +93,7 @@ pub struct LibraryView {
     filter: Filter,
     search: String,
     selected: Option<i64>,
+    tab: Tab,
 }
 
 impl LibraryView {
@@ -86,6 +102,7 @@ impl LibraryView {
             filter: Filter::All,
             search: String::new(),
             selected: None,
+            tab: Tab::Saves,
         }
     }
 
@@ -115,10 +132,12 @@ impl LibraryView {
         if let Some(game) = input.games.iter().find(|g| Some(g.id) == self.selected) {
             Panel::right("oyun")
                 .resizable(false)
-                .exact_size(290.0)
+                .exact_size(316.0)
                 .frame(side)
                 .show_separator_line(false)
-                .show(ui, |ui| details(ui, game, covers, &mut action));
+                .show(ui, |ui| {
+                    details::show(ui, game, input, &mut self.tab, covers, &mut action)
+                });
         }
 
         let shelf = Frame::new().fill(theme::SHELF).inner_margin(Margin {
@@ -383,7 +402,7 @@ fn wrapped(text: &str, font: FontId, color: Color32, width: f32, rows: usize) ->
 }
 
 /// Oyunu, üst şeridinde platformu yazan bir kutu olarak çizer.
-fn paint_box(ui: &Ui, rect: Rect, game: &Game, covers: &mut Covers) {
+pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, covers: &mut Covers) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -490,84 +509,4 @@ fn paint_placeholder(painter: &egui::Painter, art: Rect, radius: CornerRadius, g
     let galley = painter.layout_job(title);
     let position = art.left_bottom() + vec2(padding, -padding - galley.size().y);
     painter.galley(position, galley, theme::TEXT);
-}
-
-fn details(ui: &mut Ui, game: &Game, covers: &mut Covers, action: &mut Option<Action>) {
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(180.0, 270.0), Sense::hover());
-        paint_box(ui, rect, game, covers);
-        ui.add_space(4.0);
-
-        ui.label(RichText::new(&game.name).font(theme::display(26.0)));
-        if let Some(size) = game.size_bytes {
-            ui.label(RichText::new(format!("Diskte {}", format_size(size))).color(theme::MUTED));
-        }
-
-        ui.add_space(4.0);
-        if theme::primary_button(ui, "Oyna", game.installed, width).clicked() {
-            *action = Some(Action::Play(game.id));
-        }
-        if !game.installed {
-            let hint = match game.source {
-                Source::Manual => {
-                    "Oyun dosyası yerinde değil. Düzenle'ye basıp yeni konumunu seçin.".to_owned()
-                }
-                source => format!(
-                    "Bu oyun şu anda kurulu değil. {} üzerinden yeniden kurabilirsiniz.",
-                    source.label()
-                ),
-            };
-            ui.label(RichText::new(hint).color(theme::DANGER));
-        }
-
-        ui.add_space(8.0);
-        ui.label(RichText::new("Konum").font(theme::bold(14.0)));
-        let location = match game.source {
-            Source::Manual => game.exe_path.as_deref().unwrap_or(&game.install_dir),
-            _ => &game.install_dir,
-        };
-        ui.add(
-            egui::Label::new(
-                RichText::new(location.to_string_lossy())
-                    .small()
-                    .color(theme::MUTED),
-            )
-            .wrap(),
-        );
-        ui.add_space(4.0);
-
-        let mut option = |ui: &mut Ui, label: &str, enabled: bool, chosen: Action| {
-            let button = Button::new(label).min_size(vec2(width, 34.0));
-            if ui.add_enabled(enabled, button).clicked() {
-                *action = Some(chosen);
-            }
-        };
-        option(
-            ui,
-            "Klasörü aç",
-            game.install_dir.is_dir(),
-            Action::OpenFolder(game.id),
-        );
-        option(ui, "Kapağı değiştir", true, Action::PickCover(game.id));
-        if game.custom_cover.is_some() {
-            option(
-                ui,
-                "Seçtiğim kapağı kaldır",
-                true,
-                Action::ResetCover(game.id),
-            );
-        }
-        if game.source == Source::Manual {
-            option(ui, "Düzenle", true, Action::EditGame(game.id));
-        }
-        if game.hidden {
-            option(ui, "Rafa geri koy", true, Action::SetHidden(game.id, false));
-        } else {
-            option(ui, "Raftan gizle", true, Action::SetHidden(game.id, true));
-        }
-        if game.source == Source::Manual {
-            option(ui, "Kütüphaneden kaldır", true, Action::RemoveGame(game.id));
-        }
-    });
 }

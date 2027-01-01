@@ -55,6 +55,56 @@ pub struct Game {
     pub custom_cover: Option<PathBuf>,
     pub installed: bool,
     pub hidden: bool,
+    /// Yedeklenecek kayıt klasörü; seçilmediyse yedek alınmaz.
+    pub save_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupKind {
+    Auto,
+    Manual,
+    PreRestore,
+}
+
+impl BackupKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::PreRestore => "pre_restore",
+        }
+    }
+
+    fn from_key(key: &str) -> Self {
+        match key {
+            "auto" => Self::Auto,
+            "pre_restore" => Self::PreRestore,
+            _ => Self::Manual,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Oyun kapanınca",
+            Self::Manual => "Elle alındı",
+            Self::PreRestore => "Geri yüklemeden önce",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Backup {
+    /// Kaydedilmemişse 0.
+    pub id: i64,
+    pub game_id: i64,
+    pub created_at: i64,
+    pub kind: BackupKind,
+    pub path: PathBuf,
+    /// Yedeğin alındığı kayıt klasörü.
+    pub source_dir: PathBuf,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub fingerprint: String,
 }
 
 /// Elle eklenen oyunun kullanıcı tarafından girilen bilgileri.
@@ -103,7 +153,8 @@ type Result<T> = std::result::Result<T, DbError>;
 
 /// Her öğe şemayı bir sürüm ilerletir; yayımlanmış bir öğe değiştirilmez,
 /// yenisi sona eklenir.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE games (
         id           INTEGER PRIMARY KEY,
         source       TEXT NOT NULL CHECK (source IN ('steam', 'epic', 'manual')),
@@ -122,7 +173,28 @@ const MIGRATIONS: &[&str] = &["
         added_at     INTEGER NOT NULL,
         UNIQUE (source, source_id)
     ) STRICT;
-"];
+",
+    "
+    ALTER TABLE games ADD COLUMN save_dir TEXT;
+    CREATE TABLE backups (
+        id          INTEGER PRIMARY KEY,
+        game_id     INTEGER NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        created_at  INTEGER NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('auto', 'manual', 'pre_restore')),
+        path        TEXT NOT NULL,
+        source_dir  TEXT NOT NULL,
+        size_bytes  INTEGER NOT NULL,
+        file_count  INTEGER NOT NULL,
+        -- Dosya adı, boyutu ve tarihlerinin özeti; değişiklik olup olmadığını gösterir
+        fingerprint TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX backups_by_game ON backups (game_id, created_at);
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+",
+];
 
 pub struct Db {
     conn: Connection,
@@ -155,7 +227,7 @@ impl Db {
     pub fn games(&self) -> Result<Vec<Game>> {
         let mut statement = self.conn.prepare(
             "SELECT id, source, name, install_dir, exe_path, launch_args, launch_uri,
-                    size_bytes, store_cover, custom_cover, installed, hidden
+                    size_bytes, store_cover, custom_cover, installed, hidden, save_dir
              FROM games",
         )?;
         let games = statement
@@ -267,6 +339,74 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_save_dir(&self, id: i64, dir: Option<&Path>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE games SET save_dir = ?2 WHERE id = ?1",
+            params![id, dir.map(path_text)],
+        )?;
+        Ok(())
+    }
+
+    /// Bütün yedekler, yeniden eskiye.
+    pub fn backups(&self) -> Result<Vec<Backup>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, game_id, created_at, kind, path, source_dir, size_bytes, file_count,
+                    fingerprint
+             FROM backups ORDER BY created_at DESC, id DESC",
+        )?;
+        let backups = statement
+            .query_map([], |row| {
+                Ok(Backup {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    created_at: row.get(2)?,
+                    kind: BackupKind::from_key(&row.get::<_, String>(3)?),
+                    path: row.get::<_, String>(4)?.into(),
+                    source_dir: row.get::<_, String>(5)?.into(),
+                    size_bytes: row.get::<_, i64>(6)? as u64,
+                    file_count: row.get::<_, i64>(7)? as u64,
+                    fingerprint: row.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(backups)
+    }
+
+    pub fn insert_backup(&self, backup: &Backup) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO backups (game_id, created_at, kind, path, source_dir, size_bytes,
+                                  file_count, fingerprint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                backup.game_id,
+                backup.created_at,
+                backup.kind.key(),
+                path_text(&backup.path),
+                path_text(&backup.source_dir),
+                backup.size_bytes as i64,
+                backup.file_count as i64,
+                backup.fingerprint,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn delete_backup(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM backups WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Ayar daha önce yazılmamışsa yazar ve `true` döner; bir kez gösterilecek
+    /// ipuçları için kullanılır.
+    pub fn mark_once(&self, key: &str) -> Result<bool> {
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, '1')",
+            [key],
+        )?;
+        Ok(inserted > 0)
+    }
+
     pub fn set_custom_cover(&self, id: i64, cover: Option<&Path>) -> Result<()> {
         self.conn.execute(
             "UPDATE games SET custom_cover = ?2 WHERE id = ?1",
@@ -299,6 +439,7 @@ fn read_game(row: &Row<'_>) -> rusqlite::Result<Game> {
             _ => row.get(10)?,
         },
         hidden: row.get(11)?,
+        save_dir: path(12)?,
         exe_path,
     })
 }
@@ -328,7 +469,7 @@ fn parent_text(path: &Path) -> String {
     path.parent().map(path_text).unwrap_or_default()
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
@@ -426,6 +567,27 @@ mod tests {
         assert!(!db.games().unwrap()[0].installed);
         db.delete_manual(id).unwrap();
         assert!(db.games().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrades_library_from_first_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO games (source, source_id, name, install_dir, added_at)
+             VALUES ('steam', '1', 'Hades', 'D:\\Hades', 0);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        let db = Db::with_connection(conn).unwrap();
+        let id = db.games().unwrap()[0].id;
+        db.set_save_dir(id, Some(Path::new("D:\\Kayıt"))).unwrap();
+        assert_eq!(
+            db.games().unwrap()[0].save_dir.as_deref(),
+            Some(Path::new("D:\\Kayıt"))
+        );
+        assert!(db.mark_once("ipucu").unwrap());
+        assert!(!db.mark_once("ipucu").unwrap());
     }
 
     #[test]

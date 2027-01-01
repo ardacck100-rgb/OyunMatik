@@ -2,12 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod backup;
 mod covers;
 mod db;
+mod events;
+mod folders;
+mod instance;
 mod launch;
+mod monitor;
 mod scan;
 mod text;
+mod tray;
 mod ui;
+mod worker;
 
 use std::path::PathBuf;
 
@@ -27,8 +34,12 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let Some(instance) = instance::acquire() else {
+        return Ok(()); // Çalışan kopya penceresini gösterecek.
+    };
     let data_dir = data_dir()?;
-    let db = db::Db::open(&data_dir.join("oyunmerkezi.db")).map_err(|e| e.to_string())?;
+    let open_db = || db::Db::open(&data_dir.join("oyunmerkezi.db")).map_err(|e| e.to_string());
+    let (db, worker_db) = (open_db()?, open_db()?);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| e.to_string())?;
 
@@ -42,7 +53,10 @@ fn run() -> Result<(), String> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, db, data_dir)))),
+        Box::new(|cc| {
+            let app = app::App::new(&cc.egui_ctx, db, worker_db, data_dir, instance);
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| format!("Pencere oluşturulamadı: {e}"))
 }

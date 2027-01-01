@@ -1,0 +1,38 @@
+//! Arka plandaki iş parçacıklarından arayüze gelen haberler.
+
+use std::collections::HashSet;
+use std::sync::mpsc::Sender;
+
+use eframe::egui::Context;
+
+use crate::worker::Progress;
+
+pub enum Event {
+    /// Çalışan oyunların listesi değişti.
+    Running(HashSet<i64>),
+    Backup(Progress),
+    Info(String),
+    Error(String),
+    /// Kullanıcı pencereyi istedi (tepsi simgesi ya da ikinci kez açma).
+    ShowWindow,
+    Quit,
+}
+
+/// Haberi iletir ve pencere gizli olsa da uygulamayı uyandırır.
+#[derive(Clone)]
+pub struct Events {
+    sender: Sender<Event>,
+    ctx: Context,
+}
+
+impl Events {
+    pub fn new(sender: Sender<Event>, ctx: Context) -> Self {
+        Self { sender, ctx }
+    }
+
+    pub fn send(&self, event: Event) {
+        // Alıcı yalnızca uygulama kapanırken yok olur.
+        let _ = self.sender.send(event);
+        self.ctx.request_repaint();
+    }
+}
