@@ -263,7 +263,7 @@ mod tests {
             .add_manual(&ManualGame {
                 name: "Hades".into(),
                 exe_path: temp.path().join("oyun\\hades.exe"),
-                launch_args: String::new(),
+                ..ManualGame::default()
             })
             .unwrap();
         let saves = temp.path().join("kayit");

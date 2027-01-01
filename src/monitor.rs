@@ -50,7 +50,11 @@ impl Matcher {
         }
         Self {
             id: game.id,
-            exe: game.exe_path.as_deref().map(lower),
+            // Klasörü ayrıca seçilen oyunda açık kalan launcher oyun sayılmaz.
+            exe: match game.separate_dir() {
+                Some(_) => None,
+                None => game.exe_path.as_deref().map(lower),
+            },
             dirs,
         }
     }

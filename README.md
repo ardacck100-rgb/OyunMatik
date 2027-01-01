@@ -35,6 +35,8 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
   oyunlarında Epic'in katalogundaki adresten. Epic'te bulunamayanlar ve elle eklenenler Steam
   mağazasında adıyla aranır, yani oyunun adı Steam'e gönderilir; "Remastered" gibi sürüm
   ekleri dışında aynı ad aranır. "Kapağı değiştir" ile seçtiğiniz görsel her zaman önceliklidir.
+- Launcher'ı başka klasörde olan oyunlarda launcher'ı oyun dosyası olarak seçin, "Oyunun klasörü"ne
+  de oyunun kurulu olduğu yeri yazın. Süre o zaman yalnızca bu klasördeki programlarla sayılır.
 - Diskten kaldırılan mağaza oyunları silinmez, "Kurulu olmayanlar" listesine geçer.
 - Pencereyi kapatmak uygulamayı tepsiye indirir. Çıkmak için tepsi simgesine sağ tıklayın.
 - Ayarlar'daki "Windows açılınca başlat" seçeneği uygulamayı pencere açmadan tepside başlatır.
@@ -43,6 +45,9 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 
 - Oyunu seçip "Kayıtlar" bölümünden kayıt klasörünü belirtin. Oyun Merkezi açıkken (tepsideyken de)
   oyun kapandıktan yaklaşık 10 saniye sonra yedek alınır. Kayıt değişmemişse yeni yedek oluşmaz.
+- "Kayıt klasörünü bul", son oynadığınız sırada değişen dosyalara bakıp olası klasörleri önerir.
+  Klasörü seçilmemiş oyun kapanınca bu arama kendiliğinden yapılır ve ilk öneride bildirim gelir.
+  Öneri siz onaylamadan kullanılmaz.
 - Otomatik yedeklerin son 10'u tutulur. Elle alınanlar ve geri yükleme öncesi yedekler siz
   silmedikçe kalır.
 - Geri yükleme, mevcut kaydı önce ayrıca yedekler; bu yedek alınamazsa kayda dokunmaz. Klasör
@@ -88,7 +93,7 @@ ekran görüntüleri (`ekran-goruntuleri`) ve seçtiğiniz ya da indirilen kapak
 
 1. `Cargo.toml` içindeki `version` değerini yükseltip `cargo check` çalıştırın (`Cargo.lock` da
    güncellenir), `SURUM_NOTLARI.md` dosyasına bu sürümde değişenleri yazın ve gönderin.
-2. Aynı numarayla etiket gönderin: `git tag v0.5.1 && git push origin v0.5.1`.
+2. Aynı numarayla etiket gönderin: `git tag v0.5.2 && git push origin v0.5.2`.
    GitHub'ın "Draft a new release" sayfasından da etiket oluşturabilirsiniz; program dosyası hazır
    olana kadar görünmemesi için "Set as a pre-release" kutusunu işaretleyin.
 

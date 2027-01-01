@@ -19,6 +19,7 @@ mod money;
 mod monitor;
 mod playtime;
 mod prices;
+mod save_finder;
 mod scan;
 mod screenshots;
 mod text;

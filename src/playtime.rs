@@ -99,7 +99,7 @@ mod tests {
             .add_manual(&ManualGame {
                 name: "Hades".into(),
                 exe_path: "C:\\h.exe".into(),
-                launch_args: String::new(),
+                ..ManualGame::default()
             })
             .unwrap();
         (Recorder::new(db), id)

@@ -1,7 +1,7 @@
 //! Bilgisayarda kurulu oyunları bulan tarayıcılar.
 
 mod epic;
-mod steam;
+pub mod steam;
 mod vdf;
 
 use std::path::{Path, PathBuf};

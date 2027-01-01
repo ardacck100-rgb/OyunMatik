@@ -11,6 +11,7 @@ use super::library::{Action, Input, paint_box};
 use super::theme;
 use crate::db::{Backup, Game, Source};
 use crate::images::Images;
+use crate::save_finder::{Search, Suggestion};
 use crate::text::{format_date, format_duration, format_size};
 use crate::worker::KEPT_AUTO_BACKUPS;
 
@@ -136,13 +137,7 @@ fn saves(ui: &mut Ui, game: &Game, input: &Input<'_>, running: bool, action: &mu
                 .color(theme::MUTED),
             );
             ui.add_space(4.0);
-            wide_button(
-                ui,
-                "Kayıt klasörünü seç",
-                true,
-                Action::PickSaveDir(game.id),
-                action,
-            );
+            find_saves(ui, game, input, running, action);
         }
         Some(dir) => {
             let label = if busy {
@@ -203,6 +198,76 @@ fn saves(ui: &mut Ui, game: &Game, input: &Input<'_>, running: bool, action: &mu
     }
 }
 
+/// Kayıt klasörü seçilmemiş oyunda öneriler ve seçme düğmeleri.
+fn find_saves(
+    ui: &mut Ui,
+    game: &Game,
+    input: &Input<'_>,
+    running: bool,
+    action: &mut Option<Action>,
+) {
+    let id = game.id;
+    let search = input.save_searches.get(&id);
+    let played = input.journal.playtime(id).is_some();
+    match search {
+        Some(Search::Done(found)) if !found.is_empty() => {
+            ui.label(RichText::new("Olası kayıt klasörleri").font(theme::bold(15.0)));
+            for suggestion in found {
+                suggestion_card(ui, id, suggestion, action);
+            }
+        }
+        Some(Search::Done(_)) => {
+            ui.label(
+                "Son oynadığınızda kayda benzeyen bir dosya değişmemiş. Oyunda kayıt yapıp \
+                 kapattıktan sonra yeniden arayın ya da klasörü kendiniz seçin.",
+            );
+        }
+        Some(Search::Running) | None => {}
+    }
+    let searching = matches!(search, Some(Search::Running));
+    let label = match search {
+        Some(Search::Running) => "Aranıyor…",
+        Some(Search::Done(_)) => "Yeniden ara",
+        None => "Kayıt klasörünü bul",
+    };
+    let ready = played && !running && !searching;
+    wide_button(ui, label, ready, Action::FindSaveDir(id), action);
+    if !played || running {
+        let hint = "Bulmak için oyunda kayıt yapıp oyunu kapatın; en az bir dakika oynamış olmanız \
+                    gerekir.";
+        ui.label(RichText::new(hint).small().color(theme::MUTED));
+    }
+    wide_button(
+        ui,
+        "Klasörü kendim seçeceğim",
+        true,
+        Action::PickSaveDir(id),
+        action,
+    );
+}
+
+fn suggestion_card(ui: &mut Ui, id: i64, found: &Suggestion, action: &mut Option<Action>) {
+    let frame = Frame::new()
+        .fill(theme::SHELF)
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(10, 8));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add(Label::new(found.dir.to_string_lossy()).wrap());
+        let note = format!("Son oynadığınızda {} dosya değişti", found.files);
+        ui.label(RichText::new(note).small().color(theme::MUTED));
+        ui.horizontal(|ui| {
+            if ui.button("Bu klasörü kullan").clicked() {
+                *action = Some(Action::UseSaveDir(id, found.dir.clone()));
+            }
+            if ui.button("Klasörü aç").clicked() {
+                *action = Some(Action::OpenPath(found.dir.clone()));
+            }
+        });
+    });
+}
+
 fn backup_row(
     ui: &mut Ui,
     backup: &Backup,
@@ -245,6 +310,9 @@ fn info(ui: &mut Ui, game: &Game, action: &mut Option<Action>) {
         _ => &game.install_dir,
     };
     location(ui, "Konum", place);
+    if let Some(dir) = game.separate_dir() {
+        location(ui, "Oyunun klasörü", dir);
+    }
     ui.add_space(4.0);
 
     let id = game.id;

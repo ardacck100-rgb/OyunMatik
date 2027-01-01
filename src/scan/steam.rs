@@ -24,7 +24,7 @@ pub fn scan() -> SourceScan {
     }
 }
 
-fn find_steam() -> Option<PathBuf> {
+pub fn find_steam() -> Option<PathBuf> {
     let from_registry = [
         (
             HKEY_LOCAL_MACHINE,

@@ -63,6 +63,17 @@ pub struct Game {
     pub save_dir: Option<PathBuf>,
 }
 
+impl Game {
+    /// Elle eklenen oyunun, başlatılan dosyadan ayrı seçilmiş klasörü.
+    pub fn separate_dir(&self) -> Option<&Path> {
+        let launcher_dir = self.exe_path.as_deref().and_then(Path::parent);
+        let separate = self.source == Source::Manual
+            && !self.install_dir.as_os_str().is_empty()
+            && launcher_dir != Some(&self.install_dir);
+        separate.then_some(&self.install_dir)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupKind {
     Auto,
@@ -146,6 +157,25 @@ pub struct ManualGame {
     pub name: String,
     pub exe_path: PathBuf,
     pub launch_args: String,
+    /// Oyun, başlatılan dosyadan ayrı bir klasördeyse o klasör.
+    pub game_dir: Option<PathBuf>,
+}
+
+impl ManualGame {
+    fn install_dir(&self) -> &Path {
+        let launcher_dir = self.exe_path.parent().unwrap_or(Path::new(""));
+        self.game_dir.as_deref().unwrap_or(launcher_dir)
+    }
+
+    /// Aynı oyunun iki kez eklenmesini önler. Ortak launcher kullanan oyunlar
+    /// klasörleriyle ayırt edilir.
+    fn source_id(&self) -> String {
+        let exe = path_text(&self.exe_path).to_lowercase();
+        match &self.game_dir {
+            Some(dir) => format!("{exe}|{}", path_text(dir).to_lowercase()),
+            None => exe,
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
@@ -392,9 +422,9 @@ impl Db {
                 "INSERT INTO games (source, source_id, name, install_dir, exe_path, launch_args, added_at)
                  VALUES ('manual', ?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    manual_id(&game.exe_path),
+                    game.source_id(),
                     game.name,
-                    parent_text(&game.exe_path),
+                    path_text(game.install_dir()),
                     path_text(&game.exe_path),
                     game.launch_args,
                     now(),
@@ -415,9 +445,9 @@ impl Db {
                  WHERE id = ?1 AND source = 'manual'",
                 params![
                     id,
-                    manual_id(&game.exe_path),
+                    game.source_id(),
                     game.name,
-                    parent_text(&game.exe_path),
+                    path_text(game.install_dir()),
                     path_text(&game.exe_path),
                     game.launch_args,
                 ],
@@ -857,16 +887,8 @@ fn duplicate_as_already_added(error: rusqlite::Error) -> DbError {
     }
 }
 
-fn manual_id(exe: &Path) -> String {
-    path_text(exe).to_lowercase()
-}
-
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-fn parent_text(path: &Path) -> String {
-    path.parent().map(path_text).unwrap_or_default()
 }
 
 pub fn now() -> i64 {
@@ -957,12 +979,24 @@ mod tests {
             name: "Işık".into(),
             exe_path: exe.clone(),
             launch_args: "-w".into(),
+            game_dir: None,
         };
         let id = db.add_manual(&game).unwrap();
         game.exe_path = path_text(&exe).to_uppercase().into();
         assert!(matches!(db.add_manual(&game), Err(DbError::AlreadyAdded)));
         assert!(db.games().unwrap()[0].installed);
+        assert_eq!(db.games().unwrap()[0].separate_dir(), None);
 
+        // Aynı launcher'ı kullanan başka oyun eklenebilir.
+        game.game_dir = Some("D:\\Oyun".into());
+        let other = db.add_manual(&game).unwrap();
+        assert!(matches!(db.add_manual(&game), Err(DbError::AlreadyAdded)));
+        let games = db.games().unwrap();
+        let added = games.iter().find(|game| game.id == other).unwrap();
+        assert_eq!(added.separate_dir(), Some(Path::new("D:\\Oyun")));
+        db.delete_manual(other).unwrap();
+
+        game.game_dir = None;
         game.exe_path = temp.path().join("yok.exe");
         db.update_manual(id, &game).unwrap();
         assert!(!db.games().unwrap()[0].installed);
@@ -999,7 +1033,7 @@ mod tests {
         let manual = ManualGame {
             name: "Işık".into(),
             exe_path: "C:\\i.exe".into(),
-            launch_args: String::new(),
+            ..ManualGame::default()
         };
         let removed = db.add_manual(&manual).unwrap();
         for id in [steam, removed] {

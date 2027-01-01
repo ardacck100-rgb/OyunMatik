@@ -1,1 +1,2 @@
-- Oyun Merkezi artık kendini güncelliyor: yeni sürüm çıkınca haber verir, onayınızla indirip kurar.
+- Kayıt klasörünü bulma: oyunu kapattığınızda değişen dosyalara bakıp kayıt klasörünü önerir. Daha önce oynadığınız oyunlarda "Kayıtlar" bölümünden de arayabilirsiniz.
+- Elle eklenen oyunlarda launcher'dan ayrı olarak oyunun klasörünü seçebilirsiniz; açık kalan launcher artık süreye sayılmaz.

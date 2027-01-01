@@ -1,6 +1,7 @@
 //! Uygulama durumu: veritabanı, arka plan işleri ve ekranlar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
@@ -15,7 +16,7 @@ use crate::artwork;
 use crate::autostart;
 use crate::backup::{self, Snapshot};
 use crate::covers;
-use crate::db::{Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
+use crate::db::{self, Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
 use crate::events::{Event, Events};
 use crate::folders;
 use crate::images::Images;
@@ -25,6 +26,7 @@ use crate::journal::{Journal, Screenshot};
 use crate::launch;
 use crate::monitor::{Change, Matcher, Monitor};
 use crate::prices::{self, Command, Reached, Update};
+use crate::save_finder::{self, Search, Suggestion};
 use crate::scan::{self, SourceScan};
 use crate::screenshots::{self, Stored};
 use crate::text::{fold, format_date, format_duration, format_size};
@@ -43,6 +45,11 @@ use crate::worker::{self, Job, Progress, Worker};
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 /// Kurulu oyunların kendiliğinden yeniden taranma aralığı.
 const SCAN_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Oyunlar kapanırken de kaydedebilir; dosyalar bu kadar saniye sonrasına dek oyunun sayılır.
+const SAVING_TIME: i64 = 120;
+/// Kendiliğinden aramadan önce oyunun son dosyalarını yazması için bekleme
+const SEARCH_DELAY: Duration = Duration::from_secs(5);
 
 /// Her iş parçacığı kendi bağlantısını kullanır.
 pub struct Databases {
@@ -93,6 +100,9 @@ pub struct App {
     installed: Option<Installed>,
     /// Son bildirime tıklanınca açılacak ekran.
     notified_screen: Screen,
+    /// O ekranda kayıtları gösterilecek oyun
+    notified_game: Option<i64>,
+    save_searches: HashMap<i64, Search>,
     events: Events,
     inbox: Receiver<Event>,
     monitor: Monitor,
@@ -133,6 +143,7 @@ impl App {
                 Change::Closed(game_id) => {
                     let kind = BackupKind::Auto;
                     let _ = jobs.send(Job::Backup { game_id, kind });
+                    events.send(Event::Closed(game_id));
                 }
             })
         };
@@ -212,6 +223,8 @@ impl App {
             updater,
             installed: None,
             notified_screen: Screen::Library,
+            notified_game: None,
+            save_searches: HashMap::new(),
             events,
             inbox,
             monitor,
@@ -398,6 +411,12 @@ impl App {
             }
             Event::Prices(update) => self.handle_prices(update),
             Event::Update(progress) => self.handle_update(progress, ctx),
+            Event::Closed(game_id) => self.search_after_closing(game_id),
+            Event::SavesFound {
+                game_id,
+                found,
+                automatic,
+            } => self.show_found_saves(game_id, found, automatic),
             Event::TimeRecorded => self.reload_journal(),
             Event::ScreenshotsStored {
                 game_id,
@@ -411,6 +430,9 @@ impl App {
             Event::ShowWindow => self.show_window(ctx),
             Event::NotificationClicked => {
                 self.screen = self.notified_screen;
+                if let Some(id) = self.notified_game {
+                    self.library.open_saves(id);
+                }
                 self.show_window(ctx);
             }
             Event::Quit => self.quit(ctx),
@@ -419,6 +441,7 @@ impl App {
 
     fn notify(&mut self, title: &str, text: &str, screen: Screen) {
         self.notified_screen = screen;
+        self.notified_game = None;
         if let Some(tray) = &self.tray {
             tray.notify(title, text);
         }
@@ -751,6 +774,13 @@ impl App {
                     self.pick_save_dir(&game, frame);
                 }
             }
+            Action::FindSaveDir(id) => self.find_saves(id, false),
+            Action::UseSaveDir(id, dir) => {
+                if let Some(game) = find(id) {
+                    self.use_save_dir(&game, dir);
+                }
+            }
+            Action::OpenPath(dir) => self.open_folder(dir),
             Action::StopBackups(id) => {
                 let result = self.db.set_save_dir(id, None);
                 self.finish(result);
@@ -941,6 +971,10 @@ impl App {
         let Some(dir) = picker.pick_folder() else {
             return;
         };
+        self.use_save_dir(game, dir);
+    }
+
+    fn use_save_dir(&mut self, game: &Game, dir: PathBuf) {
         if let Err(problem) = folders::check_save_dir(&dir, &game.install_dir, &self.data_dir) {
             self.error(problem);
             return;
@@ -949,6 +983,7 @@ impl App {
         let saved = result.is_ok();
         self.finish(result);
         if saved {
+            self.save_searches.remove(&game.id);
             // Yanlış klasör seçildiyse boyutundan anlaşılır.
             self.in_background(move || {
                 Some(match Snapshot::read(&dir) {
@@ -961,6 +996,75 @@ impl App {
                     Err(error) => Event::Error(format!("Bu klasör yedeklenemez. {error}.")),
                 })
             });
+        }
+    }
+
+    /// Kayıt klasörü seçilmemiş oyun kapanınca, ilk öneri bulunana kadar.
+    fn search_after_closing(&mut self, game_id: i64) {
+        let game = self.games.iter().find(|game| game.id == game_id);
+        let wanted = game.is_some_and(|game| game.save_dir.is_none());
+        let suggested = self.db.setting(&saves_found_key(game_id)).ok().flatten();
+        let just_played = self
+            .last_played(game_id)
+            .is_some_and(|played| *played.end() >= db::now());
+        if wanted && suggested.is_none() && just_played {
+            self.find_saves(game_id, true);
+        }
+    }
+
+    /// Son oturumun başlangıcı ve kayıtların yazılmış olabileceği son an.
+    fn last_played(&self, game_id: i64) -> Option<RangeInclusive<i64>> {
+        let mut sessions = self.journal.sessions.iter();
+        let last = sessions.find(|session| session.game_id == game_id)?;
+        Some(last.started_at..=last.ended_at + SAVING_TIME)
+    }
+
+    fn find_saves(&mut self, game_id: i64, automatic: bool) {
+        let game = self.games.iter().find(|game| game.id == game_id).cloned();
+        let (Some(game), Some(played)) = (game, self.last_played(game_id)) else {
+            return;
+        };
+        self.save_searches.insert(game_id, Search::Running);
+        let data_dir = self.data_dir.clone();
+        self.in_background(move || {
+            if automatic {
+                thread::sleep(SEARCH_DELAY);
+            }
+            Some(Event::SavesFound {
+                game_id,
+                found: save_finder::find(&game, &played, &data_dir),
+                automatic,
+            })
+        });
+    }
+
+    fn show_found_saves(&mut self, game_id: i64, found: Vec<Suggestion>, automatic: bool) {
+        let game = self.games.iter().find(|game| game.id == game_id);
+        // Arama sürerken klasör elle seçilmiş ya da oyun kaldırılmış olabilir.
+        let Some(game) = game.filter(|game| game.save_dir.is_none()) else {
+            self.save_searches.remove(&game_id);
+            return;
+        };
+        let name = game.name.clone();
+        let any = !found.is_empty();
+        if any || !automatic {
+            self.save_searches.insert(game_id, Search::Done(found));
+        } else {
+            self.save_searches.remove(&game_id);
+        }
+        if any
+            && automatic
+            && self
+                .db
+                .mark_once(&saves_found_key(game_id))
+                .unwrap_or(false)
+        {
+            self.notify(
+                &format!("{name}: kayıt klasörü bulundu"),
+                "Kayıtlarınızın yedeklenmesi için tıklayıp klasörü onaylayın.",
+                Screen::Library,
+            );
+            self.notified_game = Some(game_id);
         }
     }
 
@@ -1193,6 +1297,18 @@ impl App {
                     form.set_exe(exe);
                 }
             }
+            Outcome::PickGameDir => {
+                let Dialog::Game(form) = dialog else { return };
+                let mut picker = rfd::FileDialog::new()
+                    .set_title("Oyunun klasörünü seç")
+                    .set_parent(frame);
+                if let Some(dir) = form.game_dir() {
+                    picker = picker.set_directory(dir);
+                }
+                if let Some(dir) = picker.pick_folder() {
+                    form.set_game_dir(dir);
+                }
+            }
             Outcome::Save { id, game } => {
                 let result = match id {
                     Some(id) => self.db.update_manual(id, &game).map(|()| id),
@@ -1278,6 +1394,11 @@ impl App {
     }
 }
 
+/// Kayıt klasörünün bir kez önerildiğini gösteren ayarın adı
+fn saves_found_key(game_id: i64) -> String {
+    format!("saves_found:{game_id}")
+}
+
 fn covers_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("kapaklar")
 }
@@ -1344,6 +1465,7 @@ impl eframe::App for App {
             journal: &self.journal,
             running: &self.running,
             busy: &self.busy,
+            save_searches: &self.save_searches,
             scanning: self.scan.is_some() && !self.quiet_scan,
         };
         // egui'nin otomatik kimlikleri önceki bileşen sayısına bağlıdır. Sabit

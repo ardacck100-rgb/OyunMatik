@@ -6,6 +6,7 @@ use std::sync::mpsc::Sender;
 use eframe::egui::Context;
 
 use crate::prices::Update;
+use crate::save_finder::Suggestion;
 use crate::screenshots::Stored;
 use crate::update;
 use crate::worker::Progress;
@@ -16,6 +17,15 @@ pub enum Event {
     Backup(Progress),
     Prices(Update),
     Update(update::Progress),
+    /// Oyun kapandı.
+    Closed(i64),
+    /// Kayıt klasörü araması bitti.
+    SavesFound {
+        game_id: i64,
+        found: Vec<Suggestion>,
+        /// Oyun kapanınca kendiliğinden yapılan arama
+        automatic: bool,
+    },
     /// Günlüğe oynama süresi yazıldı.
     TimeRecorded,
     /// Görüntüler kopyalandı, günlüğe eklenebilir.

@@ -7,8 +7,8 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
     FOLDERID_LocalAppDataLow, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
-    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData, FOLDERID_SavedGames,
-    FOLDERID_Windows, SHGetKnownFolderPath,
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_PublicDocuments,
+    FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_Windows, SHGetKnownFolderPath,
 };
 use windows_sys::core::GUID;
 
@@ -33,6 +33,7 @@ fn shared_folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = [
         &FOLDERID_Profile,
         &FOLDERID_Documents,
+        &FOLDERID_PublicDocuments,
         &FOLDERID_Desktop,
         &FOLDERID_Downloads,
         &FOLDERID_Pictures,
@@ -50,6 +51,22 @@ fn shared_folders() -> Vec<PathBuf> {
     .collect();
     folders.extend(known_folder(&FOLDERID_Documents).map(|dir| dir.join("My Games")));
     folders
+}
+
+/// Oyunların kayıtlarını genellikle koyduğu ortak klasörler.
+pub fn save_roots() -> Vec<PathBuf> {
+    [
+        &FOLDERID_Documents,
+        &FOLDERID_SavedGames,
+        &FOLDERID_RoamingAppData,
+        &FOLDERID_LocalAppData,
+        &FOLDERID_LocalAppDataLow,
+        &FOLDERID_PublicDocuments,
+        &FOLDERID_ProgramData,
+    ]
+    .into_iter()
+    .filter_map(known_folder)
+    .collect()
 }
 
 /// Kayıt klasörü seçilirken pencerenin açılacağı yer.

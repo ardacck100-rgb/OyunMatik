@@ -2,10 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Context, Frame, Id, Key, Margin, Modal, RichText, TextEdit, Ui};
+use eframe::egui::{Context, Frame, Id, Key, Label, Margin, Modal, RichText, TextEdit, Ui};
 
 use super::theme;
 use crate::db::{Game, ManualGame};
+use crate::folders;
+
+const GAME_DIR_HINT: &str = "Süre yalnızca bu klasördeki programlar açıkken işler; açık kalan \
+                             launcher sayılmaz.";
 
 pub enum Dialog {
     Game(GameForm),
@@ -37,6 +41,7 @@ pub enum Outcome {
     Open,
     Cancelled,
     PickExe,
+    PickGameDir,
     Save { id: Option<i64>, game: ManualGame },
     Confirmed(Confirmed),
 }
@@ -47,6 +52,8 @@ pub struct GameForm {
     id: Option<i64>,
     name: String,
     exe: Option<PathBuf>,
+    /// Launcher'dan ayrıysa oyunun klasörü
+    game_dir: Option<PathBuf>,
     args: String,
     pub error: Option<String>,
 }
@@ -57,6 +64,7 @@ impl GameForm {
             id: Some(game.id),
             name: game.name.clone(),
             exe: game.exe_path.clone(),
+            game_dir: game.separate_dir().map(Path::to_path_buf),
             args: game.launch_args.clone(),
             error: None,
         }
@@ -76,6 +84,28 @@ impl GameForm {
         self.exe.as_deref()?.parent()
     }
 
+    pub fn game_dir(&self) -> Option<&Path> {
+        self.game_dir.as_deref().or(self.exe_dir())
+    }
+
+    pub fn set_game_dir(&mut self, dir: PathBuf) {
+        self.error = None;
+        if folders::is_shared(&dir) {
+            self.error = Some(
+                "Bu klasörü başka programlar da kullanıyor. Yalnızca oyunun klasörünü seçin."
+                    .to_owned(),
+            );
+        } else {
+            self.game_dir = Some(dir);
+        }
+    }
+
+    /// Launcher'ın kendi klasörü seçildiyse ayrı sayılmaz.
+    fn separate_dir(&self) -> Option<PathBuf> {
+        let dir = self.game_dir.clone()?;
+        (self.exe_dir() != Some(&dir)).then_some(dir)
+    }
+
     fn show(&mut self, ui: &mut Ui) -> Outcome {
         let editing = self.id.is_some();
         ui.label(
@@ -91,25 +121,15 @@ impl GameForm {
 
         ui.label("Oyun dosyası");
         ui.horizontal(|ui| {
-            if ui
-                .button(if self.exe.is_some() {
-                    "Değiştir"
-                } else {
-                    "Dosya seç"
-                })
-                .clicked()
-            {
+            let label = if self.exe.is_some() {
+                "Değiştir"
+            } else {
+                "Dosya seç"
+            };
+            if ui.button(label).clicked() {
                 outcome = Outcome::PickExe;
             }
-            let path = match &self.exe {
-                Some(exe) => exe.to_string_lossy().into_owned(),
-                None => "Oyunu başlatan .exe dosyası".to_owned(),
-            };
-            ui.add(
-                eframe::egui::Label::new(RichText::new(&path).small().color(theme::MUTED))
-                    .truncate(),
-            )
-            .on_hover_text(path);
+            path_label(ui, self.exe.as_deref(), "Oyunu başlatan .exe dosyası");
         });
         ui.add_space(4.0);
 
@@ -120,6 +140,26 @@ impl GameForm {
             "Örneğin: -windowed -nointro",
             &mut self.args,
         );
+        ui.label("Oyunun klasörü (isteğe bağlı)");
+        ui.horizontal(|ui| {
+            let label = if self.game_dir.is_some() {
+                "Değiştir"
+            } else {
+                "Klasör seç"
+            };
+            if ui.button(label).on_hover_text(GAME_DIR_HINT).clicked() {
+                outcome = Outcome::PickGameDir;
+            }
+            if self.game_dir.is_some() && ui.button("Kaldır").clicked() {
+                self.game_dir = None;
+            }
+            let hint = "Yalnızca launcher başka bir klasördeyse gerekir";
+            path_label(ui, self.game_dir.as_deref(), hint);
+        });
+        if self.game_dir.is_some() {
+            let note = RichText::new(GAME_DIR_HINT).small().color(theme::MUTED);
+            ui.label(note);
+        }
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(theme::DANGER));
         }
@@ -141,6 +181,7 @@ impl GameForm {
                         name: self.name.trim().to_owned(),
                         exe_path,
                         launch_args: self.args.trim().to_owned(),
+                        game_dir: self.separate_dir(),
                     },
                 };
             }
@@ -150,6 +191,13 @@ impl GameForm {
         });
         outcome
     }
+}
+
+/// Seçilen yol; seçilmemişse ne seçileceği.
+fn path_label(ui: &mut Ui, path: Option<&Path>, hint: &str) {
+    let text = path.map_or(hint.to_owned(), |path| path.to_string_lossy().into_owned());
+    let label = RichText::new(&text).small().color(theme::MUTED);
+    ui.add(Label::new(label).truncate()).on_hover_text(text);
 }
 
 fn field(ui: &mut Ui, label: &str, hint: &str, value: &mut String) {

@@ -1,6 +1,7 @@
 //! Kütüphane ekranı: filtreler, oyun rafı ve seçili oyunun paneli.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
@@ -16,6 +17,7 @@ use super::theme;
 use crate::db::{Backup, Game, Source};
 use crate::images::{Images, Picture, Scale};
 use crate::journal::Journal;
+use crate::save_finder::Search;
 use crate::text::fold;
 
 /// Kullanıcının ekranda istediği işlem; `App` tarafından yerine getirilir.
@@ -31,6 +33,10 @@ pub enum Action {
     PickCover(i64),
     ResetCover(i64),
     PickSaveDir(i64),
+    /// Son oynamada değişen dosyalardan kayıt klasörünü arar.
+    FindSaveDir(i64),
+    UseSaveDir(i64, PathBuf),
+    OpenPath(PathBuf),
     StopBackups(i64),
     BackUpNow(i64),
     OpenBackups(i64),
@@ -102,6 +108,8 @@ pub struct Input<'a> {
     pub running: &'a HashSet<i64>,
     /// Yedeği alınan ya da geri yüklenen oyunlar.
     pub busy: &'a HashSet<i64>,
+    /// Kayıt klasörü aramaları
+    pub save_searches: &'a HashMap<i64, Search>,
     pub scanning: bool,
 }
 
@@ -179,6 +187,11 @@ impl LibraryView {
         self.filter = Filter::All;
         self.search.clear();
         self.selected = Some(id);
+    }
+
+    pub fn open_saves(&mut self, id: i64) {
+        self.reveal(id);
+        self.tab = Tab::Saves;
     }
 
     pub fn open_journal(&mut self, id: i64) {
