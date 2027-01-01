@@ -11,13 +11,15 @@ use eframe::egui::{
 };
 
 use super::details::{self, Tab};
+use super::game_journal::GameJournal;
 use super::theme;
-use crate::covers::Covers;
 use crate::db::{Backup, Game, Source};
+use crate::images::{Images, Picture, Scale};
+use crate::journal::Journal;
 use crate::text::fold;
 
 /// Kullanıcının ekranda istediği işlem; `App` tarafından yerine getirilir.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Action {
     Rescan,
     AddGame,
@@ -35,6 +37,19 @@ pub enum Action {
     /// Yedeğin kimliği
     RestoreBackup(i64),
     DeleteBackup(i64),
+    SaveNote {
+        game_id: i64,
+        /// Düzenlenen not; yeni notta boş.
+        note: Option<i64>,
+        text: String,
+    },
+    DeleteNote(i64),
+    DeleteSession(i64),
+    PickScreenshots(i64),
+    PasteScreenshot(i64),
+    OpenScreenshot(i64),
+    /// Oyunun görüntü klasörü
+    OpenScreenshots(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,6 +97,7 @@ pub struct Input<'a> {
     pub games: &'a [Game],
     pub launchers: &'a [LauncherState],
     pub backups: &'a [Backup],
+    pub journal: &'a Journal,
     /// Şu anda çalışan oyunlar.
     pub running: &'a HashSet<i64>,
     /// Yedeği alınan ya da geri yüklenen oyunlar.
@@ -94,6 +110,7 @@ pub struct LibraryView {
     search: String,
     selected: Option<i64>,
     tab: Tab,
+    pub journal: GameJournal,
 }
 
 impl LibraryView {
@@ -103,10 +120,11 @@ impl LibraryView {
             search: String::new(),
             selected: None,
             tab: Tab::Saves,
+            journal: GameJournal::default(),
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, input: &Input<'_>, covers: &mut Covers) -> Option<Action> {
+    pub fn show(&mut self, ui: &mut Ui, input: &Input<'_>, images: &mut Images) -> Option<Action> {
         let mut action = None;
         if ui.input(|i| i.key_pressed(Key::F5)) && !input.scanning {
             action = Some(Action::Rescan);
@@ -126,7 +144,15 @@ impl LibraryView {
                 .frame(theme::side_frame())
                 .show_separator_line(false)
                 .show(ui, |ui| {
-                    details::show(ui, game, input, &mut self.tab, covers, &mut action)
+                    details::show(
+                        ui,
+                        game,
+                        input,
+                        &mut self.tab,
+                        &mut self.journal,
+                        images,
+                        &mut action,
+                    )
                 });
         }
 
@@ -142,7 +168,7 @@ impl LibraryView {
             if visible.is_empty() {
                 self.empty(ui, input, &mut action);
             } else {
-                self.shelf(ui, &visible, covers, &mut action);
+                self.shelf(ui, &visible, images, &mut action);
             }
         });
         action
@@ -153,6 +179,25 @@ impl LibraryView {
         self.filter = Filter::All;
         self.search.clear();
         self.selected = Some(id);
+    }
+
+    pub fn open_journal(&mut self, id: i64) {
+        self.reveal(id);
+        self.open_journal_tab();
+    }
+
+    pub fn open_journal_tab(&mut self) {
+        self.tab = Tab::Journal;
+    }
+
+    /// Paneli açık olan oyun.
+    pub fn selected(&self) -> Option<i64> {
+        self.selected
+    }
+
+    /// Paneli açık ve günlüğü görünen oyun.
+    pub fn open_journal_of(&self) -> Option<i64> {
+        self.selected.filter(|_| self.tab == Tab::Journal)
     }
 
     fn visible_games<'a>(&self, games: &'a [Game]) -> Vec<&'a Game> {
@@ -273,7 +318,7 @@ impl LibraryView {
         &mut self,
         ui: &mut Ui,
         games: &[&Game],
-        covers: &mut Covers,
+        images: &mut Images,
         action: &mut Option<Action>,
     ) {
         const GAP: f32 = 18.0;
@@ -301,7 +346,7 @@ impl LibraryView {
                 for row in rows {
                     ui.horizontal(|ui| {
                         for game in games.iter().skip(row * columns).take(columns) {
-                            self.game_box(ui, game, vec2(width, row_height), covers, action);
+                            self.game_box(ui, game, vec2(width, row_height), images, action);
                         }
                     });
                 }
@@ -313,7 +358,7 @@ impl LibraryView {
         ui: &mut Ui,
         game: &Game,
         size: egui::Vec2,
-        covers: &mut Covers,
+        images: &mut Images,
         action: &mut Option<Action>,
     ) {
         // Kimlik oyuna bağlı: liste kayınca çift tıklama başka oyuna geçmez.
@@ -335,7 +380,7 @@ impl LibraryView {
         }
 
         let cover = Rect::from_min_size(rect.min, vec2(size.x, size.x * 1.5));
-        paint_box(ui, cover, game, covers);
+        paint_box(ui, cover, game, images);
         let selected = self.selected == Some(game.id);
         if selected || response.has_focus() {
             ui.painter().rect_stroke(
@@ -376,7 +421,7 @@ fn wrapped(text: &str, font: FontId, color: Color32, width: f32, rows: usize) ->
 }
 
 /// Oyunu, üst şeridinde platformu yazan bir kutu olarak çizer.
-pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, covers: &mut Covers) {
+pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, images: &mut Images) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -391,8 +436,7 @@ pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, covers: &mut Covers) {
         se: 5,
     };
 
-    let texture = game.cover.as_deref().and_then(|path| covers.get(path));
-    if let Some(texture) = texture {
+    if let Some(texture) = cover_texture(game, images) {
         // Şeridin kapladığı yer kadar kapağın üst ve altından eşit kırpılır.
         let crop = strip_height / rect.height() / 2.0;
         let uv = Rect::from_min_max(pos2(0.0, crop), pos2(1.0, 1.0 - crop));
@@ -431,8 +475,34 @@ pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, covers: &mut Covers) {
     }
 }
 
-/// Kapağı olmayan oyun için kendine ait renkte, adı büyük yazılı kapak.
-fn paint_placeholder(painter: &egui::Painter, art: Rect, radius: CornerRadius, game: &Game) {
+fn cover_texture(game: &Game, images: &mut Images) -> Option<egui::TextureId> {
+    match images.get(game.cover.as_deref()?, Scale::Cover) {
+        Picture::Ready(texture) => Some(texture.id),
+        Picture::Loading | Picture::Broken => None,
+    }
+}
+
+/// Listelerde kullanılan küçük kapak; platform şeridi yoktur.
+pub(super) fn paint_mini(ui: &Ui, rect: Rect, game: &Game, images: &mut Images) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let radius = CornerRadius::same(4);
+    let painter = ui.painter();
+    match cover_texture(game, images) {
+        Some(texture) => {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let shape = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE);
+            painter.add(shape.with_texture(texture, uv));
+        }
+        None => {
+            painter.rect_filled(rect, radius, own_colors(game).0);
+        }
+    }
+}
+
+/// Kapağı olmayan oyunun koyu ve açık rengi.
+fn own_colors(game: &Game) -> (Color32, Color32) {
     const COLORS: [(Color32, Color32); 6] = [
         (
             Color32::from_rgb(0x8C, 0x3B, 0x2E),
@@ -459,7 +529,12 @@ fn paint_placeholder(painter: &egui::Painter, art: Rect, radius: CornerRadius, g
             Color32::from_rgb(0xA3, 0x6E, 0x30),
         ),
     ];
-    let (base, light) = COLORS[game.id.unsigned_abs() as usize % COLORS.len()];
+    COLORS[game.id.unsigned_abs() as usize % COLORS.len()]
+}
+
+/// Kapağı olmayan oyun için kendine ait renkte, adı büyük yazılı kapak.
+fn paint_placeholder(painter: &egui::Painter, art: Rect, radius: CornerRadius, game: &Game) {
+    let (base, light) = own_colors(game);
     painter.rect_filled(art, radius, base);
 
     // Kutunun üst köşesinden inen ışık; düz renk yüzeyi kutuya benzetir.

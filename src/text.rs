@@ -1,6 +1,11 @@
 //! Türkçeye uygun arama, sıralama ve biçimlendirme yardımcıları.
 
-use chrono::{Datelike, Local, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Weekday};
+
+const MONTHS: [&str; 12] = [
+    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim",
+    "Kasım", "Aralık",
+];
 
 /// Arama ve sıralama anahtarı: büyük/küçük harf ve Türkçe harf farkını kaldırır.
 /// Böylece "isik" yazınca "IŞIK" da bulunur.
@@ -23,10 +28,6 @@ pub fn fold(text: &str) -> String {
 
 /// "1 Ocak 2027, 14:30"
 pub fn format_date(unix_seconds: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim",
-        "Kasım", "Aralık",
-    ];
     match Local.timestamp_opt(unix_seconds, 0).single() {
         Some(date) => format!(
             "{} {} {}, {}",
@@ -36,6 +37,50 @@ pub fn format_date(unix_seconds: i64) -> String {
             date.format("%H:%M")
         ),
         None => "Tarih bilinmiyor".to_owned(),
+    }
+}
+
+pub fn local_date(unix_seconds: i64) -> Option<NaiveDate> {
+    let date = Local.timestamp_opt(unix_seconds, 0).single()?;
+    Some(date.date_naive())
+}
+
+/// "14:30"
+pub fn format_time(unix_seconds: i64) -> String {
+    match Local.timestamp_opt(unix_seconds, 0).single() {
+        Some(date) => date.format("%H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+/// "Bugün", "Dün" ya da "3 Şubat 2027, Çarşamba"
+pub fn format_day(date: NaiveDate, today: NaiveDate) -> String {
+    if date == today {
+        return "Bugün".to_owned();
+    }
+    if Some(date) == today.pred_opt() {
+        return "Dün".to_owned();
+    }
+    let weekday = match date.weekday() {
+        Weekday::Mon => "Pazartesi",
+        Weekday::Tue => "Salı",
+        Weekday::Wed => "Çarşamba",
+        Weekday::Thu => "Perşembe",
+        Weekday::Fri => "Cuma",
+        Weekday::Sat => "Cumartesi",
+        Weekday::Sun => "Pazar",
+    };
+    let month = MONTHS[date.month0() as usize];
+    format!("{} {month} {}, {weekday}", date.day(), date.year())
+}
+
+/// "2 sa 5 dk"
+pub fn format_duration(seconds: i64) -> String {
+    match (seconds / 3600, seconds % 3600 / 60) {
+        (0, 0) => "1 dakikadan az".to_owned(),
+        (0, minutes) => format!("{minutes} dk"),
+        (hours, 0) => format!("{hours} sa"),
+        (hours, minutes) => format!("{hours} sa {minutes} dk"),
     }
 }
 
@@ -77,6 +122,22 @@ mod tests {
             .timestamp();
         assert_eq!(format_date(date), "3 Şubat 2027, 04:05");
         assert_eq!(folder_stamp(date), "2027-02-03 04.05.06");
+    }
+
+    #[test]
+    fn formats_days_and_durations() {
+        let day = |d| NaiveDate::from_ymd_opt(2027, 2, d).unwrap();
+        assert_eq!(format_day(day(3), day(3)), "Bugün");
+        assert_eq!(format_day(day(2), day(3)), "Dün");
+        assert_eq!(format_day(day(3), day(9)), "3 Şubat 2027, Çarşamba");
+        for (seconds, text) in [
+            (59, "1 dakikadan az"),
+            (2700, "45 dk"),
+            (7200, "2 sa"),
+            (7530, "2 sa 5 dk"),
+        ] {
+            assert_eq!(format_duration(seconds), text);
+        }
     }
 
     #[test]

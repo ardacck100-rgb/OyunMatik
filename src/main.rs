@@ -10,13 +10,17 @@ mod db;
 mod events;
 mod folders;
 mod http;
+mod images;
 mod instance;
 mod itad;
+mod journal;
 mod launch;
 mod money;
 mod monitor;
+mod playtime;
 mod prices;
 mod scan;
+mod screenshots;
 mod text;
 mod tray;
 mod ui;
@@ -52,6 +56,7 @@ fn run() -> Result<(), String> {
         backups: open_db()?,
         prices: open_db()?,
         covers: open_db()?,
+        playtime: open_db()?,
     };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| e.to_string())?;

@@ -6,16 +6,18 @@ use eframe::egui::{
     Align, Button, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense, Ui, vec2,
 };
 
+use super::game_journal::GameJournal;
 use super::library::{Action, Input, paint_box};
 use super::theme;
-use crate::covers::Covers;
 use crate::db::{Backup, Game, Source};
-use crate::text::{format_date, format_size};
+use crate::images::Images;
+use crate::text::{format_date, format_duration, format_size};
 use crate::worker::KEPT_AUTO_BACKUPS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
     Saves,
+    Journal,
     Info,
 }
 
@@ -24,16 +26,21 @@ pub fn show(
     game: &Game,
     input: &Input<'_>,
     tab: &mut Tab,
-    covers: &mut Covers,
+    journal: &mut GameJournal,
+    images: &mut Images,
     action: &mut Option<Action>,
 ) {
     let running = input.running.contains(&game.id);
-    header(ui, game, running, covers, action);
+    header(ui, game, input, images, action);
 
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-        for (value, label) in [(Tab::Saves, "Kayıtlar"), (Tab::Info, "Bilgiler")] {
+        let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+        for (value, label) in [
+            (Tab::Saves, "Kayıtlar"),
+            (Tab::Journal, "Günlük"),
+            (Tab::Info, "Bilgiler"),
+        ] {
             let button = Button::selectable(*tab == value, label).min_size(vec2(width, 32.0));
             if ui.add(button).clicked() {
                 *tab = value;
@@ -45,8 +52,14 @@ pub fn show(
     ScrollArea::vertical()
         .id_salt((game.id, *tab as u8))
         .auto_shrink(false)
+        // Kaydırma çubuğu içeriğin üstüne binmesin.
+        .content_margin(Margin {
+            right: 10,
+            ..Margin::ZERO
+        })
         .show(ui, |ui| match tab {
             Tab::Saves => saves(ui, game, input, running, action),
+            Tab::Journal => journal.show(ui, game, input, images, action),
             Tab::Info => info(ui, game, action),
         });
 }
@@ -54,19 +67,28 @@ pub fn show(
 fn header(
     ui: &mut Ui,
     game: &Game,
-    running: bool,
-    covers: &mut Covers,
+    input: &Input<'_>,
+    images: &mut Images,
     action: &mut Option<Action>,
 ) {
+    let running = input.running.contains(&game.id);
     ui.horizontal_top(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(112.0, 168.0), Sense::hover());
-        paint_box(ui, rect, game, covers);
+        paint_box(ui, rect, game, images);
         ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.add(Label::new(RichText::new(&game.name).font(theme::display(24.0))).wrap());
             if let Some(size) = game.size_bytes {
                 let size = format!("Diskte {}", format_size(size));
                 ui.label(RichText::new(size).color(theme::MUTED));
+            }
+            if let Some(played) = input.journal.playtime(game.id) {
+                ui.label(format!("{} oynandı", format_duration(played.seconds)));
+                if !running {
+                    let last = format!("Son oynama: {}", format_date(played.last_played));
+                    let last = RichText::new(last).small().color(theme::MUTED);
+                    ui.add(Label::new(last).wrap());
+                }
             }
             if running {
                 ui.label(RichText::new("Şu anda açık").color(theme::AMBER));

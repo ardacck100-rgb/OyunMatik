@@ -8,6 +8,7 @@ use super::theme;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Screen {
     Library,
+    Journal,
     Wishlist,
     Settings,
 }
@@ -33,6 +34,10 @@ pub fn show(
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
+            let selected = *screen == Screen::Journal;
+            if theme::nav_button(ui, selected, "Oyun günlüğü", None).clicked() {
+                *screen = Screen::Journal;
+            }
             let selected = *screen == Screen::Wishlist;
             if theme::nav_button(ui, selected, "İstek listesi", Some(wish_count)).clicked() {
                 *screen = Screen::Wishlist;

@@ -27,6 +27,9 @@ pub enum Confirmed {
     RemoveGame(i64),
     Restore { game_id: i64, backup_id: i64 },
     DeleteBackup { game_id: i64, backup_id: i64 },
+    DeleteNote(i64),
+    DeleteSession(i64),
+    DeleteScreenshot(i64),
 }
 
 /// Pencerenin o karedeki sonucu.

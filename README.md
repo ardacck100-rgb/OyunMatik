@@ -8,7 +8,7 @@ Windows için oyun kütüphanesi. Rust, egui/eframe ve SQLite ile yazılmıştı
 - [x] **Kayıt Yedekleyici:** Oyun kapanınca tarihli yedek alır, geri yükler.
 - [x] **İndirim Takibi:** IsThereAnyDeal ile istek listesindeki fiyatları izler, hedef fiyata inince
   bildirim gönderir.
-- [ ] **Oyun Günlüğü:** Oynama süresi, not ve ekran görüntüsü saklar.
+- [x] **Oyun Günlüğü:** Oynama süresini kaydeder; oyun başına not ve ekran görüntüsü saklar.
 
 ## Derleme
 
@@ -49,6 +49,16 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
   yedekle birebir aynı olur, yani yedekte olmayan dosyalar silinir.
 - Yedekler sıradan klasörlerdir; gerekirse elle de kopyalanabilir.
 
+### Oyun günlüğü
+
+- Oynama süresi Oyun Merkezi açıkken (tepsideyken de) kendiliğinden kaydedilir. Bir dakikadan kısa
+  açılışlar ve bilgisayarın uykuda geçirdiği süre sayılmaz. Süre, oyunun klasöründeki herhangi bir
+  program açık kaldığı sürece işler.
+- Not ve ekran görüntüsü, oyunun "Günlük" bölümünden eklenir. Görüntüler dosyadan seçilir, pencereye
+  sürüklenir ya da panodan yapıştırılır (`Win+Shift+S`, sonra `Ctrl+V`); kopyaları saklanır.
+- "Oyun günlüğü" ekranı bütün oyunları gün gün listeler. Gece yarısını geçen oturum başladığı güne
+  yazılır.
+
 ### İndirim takibi
 
 - Ayarlar'a bir [IsThereAnyDeal API anahtarı](https://isthereanydeal.com/apps/my/) girilmelidir.
@@ -62,8 +72,8 @@ Linux'ta çapraz derleme için `mingw-w64` ve `x86_64-pc-windows-gnu` hedefi yet
 Fiyat verileri [IsThereAnyDeal](https://isthereanydeal.com)'den alınır; bu proje onlarla bağlantılı
 değildir.
 
-Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`)
-ve seçtiğiniz ya da indirilen kapaklar (`kapaklar`).
+Veriler `%LOCALAPPDATA%\OyunMerkezi` klasöründedir: `oyunmerkezi.db`, kayıt yedekleri (`yedekler`),
+ekran görüntüleri (`ekran-goruntuleri`) ve seçtiğiniz ya da indirilen kapaklar (`kapaklar`).
 
 ## Lisans notu
 

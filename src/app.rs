@@ -13,25 +13,30 @@ use eframe::egui::{
 
 use crate::artwork;
 use crate::autostart;
-use crate::backup::Snapshot;
-use crate::covers::{self, Covers};
+use crate::backup::{self, Snapshot};
+use crate::covers;
 use crate::db::{Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
 use crate::events::{Event, Events};
 use crate::folders;
+use crate::images::Images;
 use crate::instance::Instance;
 use crate::itad;
+use crate::journal::{Journal, Screenshot};
 use crate::launch;
-use crate::monitor::{self, Matcher};
+use crate::monitor::{Change, Matcher, Monitor};
 use crate::prices::{self, Command, Reached, Update};
 use crate::scan::{self, SourceScan};
-use crate::text::{fold, format_date, format_size};
+use crate::screenshots::{self, Stored};
+use crate::text::{fold, format_date, format_duration, format_size};
 use crate::tray::{Tray, TrayEvent};
 use crate::ui::deals::{self, DealsView};
 use crate::ui::dialogs::{Confirm, Confirmed, Dialog, GameForm, Outcome};
+use crate::ui::journal::{self, JournalView};
 use crate::ui::library::{Action, Input, LauncherState, LibraryView};
 use crate::ui::settings::{self, SettingsView};
 use crate::ui::sidebar::{self, Screen};
 use crate::ui::theme;
+use crate::ui::viewer;
 use crate::worker::{self, Job, Progress, Worker};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
@@ -44,6 +49,7 @@ pub struct Databases {
     pub backups: Db,
     pub prices: Db,
     pub covers: Db,
+    pub playtime: Db,
 }
 
 /// Alt çubuktaki ileti. Hatalar kullanıcı kapatana kadar kalır.
@@ -57,11 +63,12 @@ pub struct App {
     data_dir: PathBuf,
     games: Vec<Game>,
     backups: Vec<Backup>,
+    journal: Journal,
     running: HashSet<i64>,
     busy: HashSet<i64>,
     launchers: Vec<LauncherState>,
     library: LibraryView,
-    covers: Covers,
+    images: Images,
     /// Yazıldığında eksik kapaklar indirilir.
     cover_fetcher: Sender<()>,
     dialog: Option<Dialog>,
@@ -70,6 +77,9 @@ pub struct App {
     /// Süren tarama kendiliğinden başladıysa yalnızca değişiklik bildirilir.
     quiet_scan: bool,
     screen: Screen,
+    journal_view: JournalView,
+    /// Büyük gösterilen ekran görüntüsü
+    viewed: Option<i64>,
     deals: DealsView,
     settings: SettingsView,
     wishes: Vec<Wish>,
@@ -81,8 +91,7 @@ pub struct App {
     notified_screen: Screen,
     events: Events,
     inbox: Receiver<Event>,
-    /// Süreç izleyicisine güncel oyun listesini iletir.
-    watch_list: Sender<Vec<Matcher>>,
+    monitor: Monitor,
     worker: Worker,
     /// Simge eklenemediyse yoktur; o zaman pencereyi kapatmak uygulamadan çıkar.
     tray: Option<Tray>,
@@ -112,15 +121,16 @@ impl App {
             })
         };
         // Kapanan oyun doğrudan işçiye bildirilir; yedek arayüzü beklemez.
-        let watch_list = {
+        let monitor = {
             let (events, jobs) = (events.clone(), worker.queue());
-            monitor::start(
-                move |running| events.send(Event::Running(running)),
-                move |game_id| {
+            Monitor::start(databases.playtime, move |change| match change {
+                Change::Running(running) => events.send(Event::Running(running)),
+                Change::TimeRecorded => events.send(Event::TimeRecorded),
+                Change::Closed(game_id) => {
                     let kind = BackupKind::Auto;
                     let _ = jobs.send(Job::Backup { game_id, kind });
-                },
-            )
+                }
+            })
         };
         let tray = {
             let events = events.clone();
@@ -170,17 +180,20 @@ impl App {
             data_dir,
             games: Vec::new(),
             backups: Vec::new(),
+            journal: Journal::default(),
             running: HashSet::new(),
             busy: HashSet::new(),
             launchers: Vec::new(),
             library: LibraryView::new(),
-            covers: Covers::new(ctx),
+            images: Images::new(ctx),
             cover_fetcher,
             dialog: None,
             notice: None,
             scan: None,
             quiet_scan: false,
             screen: Screen::Library,
+            journal_view: JournalView::new(),
+            viewed: None,
             deals: DealsView::new(),
             settings: SettingsView::new(key, autostart::is_enabled()),
             wishes: Vec::new(),
@@ -191,7 +204,7 @@ impl App {
             notified_screen: Screen::Library,
             events,
             inbox,
-            watch_list,
+            monitor,
             worker,
             tray,
             hidden,
@@ -203,6 +216,7 @@ impl App {
             app.show_window(ctx);
         }
         app.reload();
+        app.reload_journal();
         app.reload_wishes();
         app.start_scan(ctx, false);
         app
@@ -221,7 +235,14 @@ impl App {
             Err(error) => self.error(error.to_string()),
         }
         let installed = self.games.iter().filter(|game| game.installed);
-        let _ = self.watch_list.send(installed.map(Matcher::new).collect());
+        self.monitor.watch(installed.map(Matcher::new).collect());
+    }
+
+    fn reload_journal(&mut self) {
+        match self.db.journal() {
+            Ok(journal) => self.journal = journal,
+            Err(error) => self.error(error.to_string()),
+        }
     }
 
     fn reload_wishes(&mut self) {
@@ -320,6 +341,16 @@ impl App {
         }
     }
 
+    /// Günlükteki değişiklikten sonra; başarılıysa `true` döner.
+    fn finish_journal(&mut self, result: Result<(), DbError>) -> bool {
+        let saved = result.is_ok();
+        match result {
+            Ok(()) => self.reload_journal(),
+            Err(error) => self.error(error.to_string()),
+        }
+        saved
+    }
+
     /// İşi arayüzü bekletmeden yapar; sonucunu alt çubukta gösterir.
     fn in_background(&self, job: impl FnOnce() -> Option<Event> + Send + 'static) {
         let events = self.events.clone();
@@ -356,6 +387,12 @@ impl App {
                 }
             }
             Event::Prices(update) => self.handle_prices(update),
+            Event::TimeRecorded => self.reload_journal(),
+            Event::ScreenshotsStored {
+                game_id,
+                stored,
+                problems,
+            } => self.add_screenshots(game_id, &stored, &problems),
             Event::CoverFetched => self.reload(),
             Event::AutoScan => self.start_scan(ctx, true),
             Event::Info(text) => self.info(text),
@@ -524,27 +561,48 @@ impl App {
         if self.db.mark_once("tray_hint").unwrap_or(false) {
             self.notify(
                 "Oyun Merkezi tepside çalışıyor",
-                "Oyunlar kapanınca kayıtları yedeklemeye devam eder. Çıkmak için simgeye sağ tıklayın.",
+                "Oynama süresini kaydetmeye ve kayıtları yedeklemeye devam eder. Çıkmak için simgeye sağ tıklayın.",
                 Screen::Library,
             );
         }
     }
 
     fn quit(&mut self, ctx: &Context) {
-        let open: Vec<_> = self
-            .games
-            .iter()
-            .filter(|game| game.save_dir.is_some() && self.running.contains(&game.id))
-            .map(|game| game.name.as_str())
-            .collect();
-        if !open.is_empty() {
+        let names = |ids: &HashSet<i64>| {
+            let games = self.games.iter().filter(|game| ids.contains(&game.id));
+            let names: Vec<_> = games.map(|game| game.name.as_str()).collect();
+            names.join(", ")
+        };
+        let mut warnings = Vec::new();
+        if !self.running.is_empty() {
+            let open = names(&self.running);
+            let backed_up = self
+                .games
+                .iter()
+                .any(|game| game.save_dir.is_some() && self.running.contains(&game.id));
+            warnings.push(if backed_up {
+                format!(
+                    "{open} hâlâ açık. Şimdi çıkarsanız bundan sonra oynadığınız süre kaydedilmez \
+                     ve oyun kapandığında kayıtları yedeklenmez."
+                )
+            } else {
+                format!(
+                    "{open} hâlâ açık. Şimdi çıkarsanız bundan sonra oynadığınız süre kaydedilmez."
+                )
+            });
+        }
+        let unsaved: HashSet<i64> = self.library.journal.unsaved().collect();
+        if !unsaved.is_empty() {
+            warnings.push(format!(
+                "{} için yazdığınız not henüz kaydedilmedi.",
+                names(&unsaved)
+            ));
+        }
+        if !warnings.is_empty() {
             let answer = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title("Oyun Merkezi")
-                .set_description(format!(
-                    "{} hâlâ açık. Şimdi çıkarsanız oyun kapandığında kayıtları yedeklenmez.\n\nYine de çıkılsın mı?",
-                    open.join(", ")
-                ))
+                .set_description(format!("{}\n\nYine de çıkılsın mı?", warnings.join("\n\n")))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show();
             if answer != rfd::MessageDialogResult::Yes {
@@ -605,6 +663,63 @@ impl App {
                     self.open_folder(folder.to_path_buf());
                 }
             }
+            Action::SaveNote {
+                game_id,
+                note,
+                text,
+            } => {
+                let result = match note {
+                    Some(id) => self.db.edit_note(id, &text),
+                    None => self.db.add_note(game_id, &text),
+                };
+                if self.finish_journal(result) {
+                    self.library.journal.note_saved(game_id);
+                }
+            }
+            Action::DeleteNote(id) => {
+                self.dialog = Some(Dialog::Confirm(Confirm {
+                    title: "Notu sil",
+                    text: "Bu not kalıcı olarak silinsin mi?".to_owned(),
+                    warnings: Vec::new(),
+                    button: "Notu sil",
+                    action: Confirmed::DeleteNote(id),
+                }));
+            }
+            Action::DeleteSession(id) => {
+                if let Some(session) = self.journal.sessions.iter().find(|s| s.id == id) {
+                    self.dialog = Some(Dialog::Confirm(Confirm {
+                        title: "Oynama kaydını sil",
+                        text: format!(
+                            "{} tarihli {} oynama kaydı silinsin mi? Oyunun toplam süresinden düşülür.",
+                            format_date(session.started_at),
+                            format_duration(session.seconds)
+                        ),
+                        warnings: Vec::new(),
+                        button: "Kaydı sil",
+                        action: Confirmed::DeleteSession(id),
+                    }));
+                }
+            }
+            Action::PickScreenshots(id) => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Ekran görüntülerini seç")
+                    .add_filter("Görüntüler", &["jpg", "jpeg", "png", "webp"])
+                    .set_parent(frame)
+                    .pick_files();
+                if let Some(files) = picked {
+                    self.import_screenshots(id, files);
+                }
+            }
+            Action::PasteScreenshot(id) => {
+                self.store_screenshots(id, |dir| vec![screenshots::from_clipboard(dir)]);
+            }
+            Action::OpenScreenshot(id) => self.viewed = Some(id),
+            Action::OpenScreenshots(id) => {
+                let newest = self.journal.screenshots.iter().find(|s| s.game_id == id);
+                if let Some(folder) = newest.and_then(|shot| shot.path.parent()) {
+                    self.open_folder(folder.to_path_buf());
+                }
+            }
             Action::RestoreBackup(id) => self.confirm_restore(id),
             Action::DeleteBackup(id) => {
                 if let Some(backup) = self.backups.iter().find(|backup| backup.id == id) {
@@ -641,7 +756,7 @@ impl App {
             game.name
         );
         let mut backups = self.backups.iter().filter(|b| b.game_id == game.id);
-        let warnings = backups
+        let mut warnings: Vec<_> = backups
             .next()
             .and_then(|backup| backup.path.parent())
             .map(|folder| {
@@ -649,14 +764,28 @@ impl App {
                     "Kayıt yedekleri listeden çıkar ama silinmez. Yerleri: {}",
                     folder.display()
                 )
-            });
-        if warnings.is_none() && game.save_dir.is_some() {
+            })
+            .into_iter()
+            .collect();
+        if warnings.is_empty() && game.save_dir.is_some() {
             text.push_str(" Kayıtları artık yedeklenmez.");
+        }
+        let played = self.journal.playtime(game.id).is_some();
+        if played || self.journal.notes.iter().any(|n| n.game_id == game.id) {
+            warnings.push("Oynama süresi ve notları kalıcı olarak silinir.".to_owned());
+        }
+        let shots = &self.journal.screenshots;
+        if let Some(shot) = shots.iter().find(|shot| shot.game_id == game.id) {
+            let folder = shot.path.parent().unwrap_or(&shot.path);
+            warnings.push(format!(
+                "Ekran görüntüleri günlükten çıkar ama silinmez. Yerleri: {}",
+                folder.display()
+            ));
         }
         self.dialog = Some(Dialog::Confirm(Confirm {
             title: "Kütüphaneden kaldır",
             text,
-            warnings: warnings.into_iter().collect(),
+            warnings,
             button: "Kaldır",
             action: Confirmed::RemoveGame(game.id),
         }));
@@ -730,6 +859,177 @@ impl App {
                     Err(error) => Event::Error(format!("Bu klasör yedeklenemez. {error}.")),
                 })
             });
+        }
+    }
+
+    fn import_screenshots(&mut self, game_id: i64, files: Vec<PathBuf>) {
+        self.store_screenshots(game_id, move |dir| {
+            files
+                .iter()
+                .map(|file| screenshots::import(file, dir))
+                .collect()
+        });
+    }
+
+    /// Görüntüleri arka planda oyunun klasörüne kopyalar.
+    fn store_screenshots(
+        &self,
+        game_id: i64,
+        store: impl FnOnce(&Path) -> Vec<Result<Stored, String>> + Send + 'static,
+    ) {
+        let Some(game) = self.games.iter().find(|game| game.id == game_id) else {
+            return;
+        };
+        let dir = self
+            .screenshots_dir()
+            .join(backup::folder_name(&game.name, game.id));
+        self.in_background(move || {
+            let (mut stored, mut problems) = (Vec::new(), Vec::new());
+            for result in store(&dir) {
+                match result {
+                    Ok(shot) => stored.push(shot),
+                    Err(problem) => problems.push(problem),
+                }
+            }
+            Some(Event::ScreenshotsStored {
+                game_id,
+                stored,
+                problems,
+            })
+        });
+    }
+
+    fn add_screenshots(&mut self, game_id: i64, stored: &[Stored], problems: &[String]) {
+        let mut result = Ok(());
+        for shot in stored {
+            result = result.and(self.db.add_screenshot(game_id, shot.taken_at, &shot.path));
+        }
+        if !self.finish_journal(result) {
+            return;
+        }
+        match problems {
+            [] if stored.len() == 1 => self.info("Ekran görüntüsü eklendi"),
+            [] => self.info(format!("{} ekran görüntüsü eklendi", stored.len())),
+            [first] => self.error(first.as_str()),
+            [first, rest @ ..] => self.error(format!("{first} (ve {} sorun daha)", rest.len())),
+        }
+    }
+
+    fn delete_screenshot(&mut self, id: i64) {
+        let shot = self.journal.screenshots.iter().find(|shot| shot.id == id);
+        let path = shot.map(|shot| shot.path.clone());
+        let result = self.db.delete_screenshot(id);
+        if self.finish_journal(result)
+            && let Some(path) = path.filter(|path| path.starts_with(self.screenshots_dir()))
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        if self.viewed == Some(id) {
+            self.viewed = None;
+        }
+    }
+
+    fn screenshots_dir(&self) -> PathBuf {
+        self.data_dir.join("ekran-goruntuleri")
+    }
+
+    /// Pencereye bırakılan dosyaları ve Ctrl+V ile yapıştırılan görüntüyü alır.
+    fn receive_screenshots(&mut self, ctx: &Context) {
+        if self.dialog.is_some() || self.viewed.is_some() {
+            return;
+        }
+        let (dropped, pasted) = ctx.input(|i| {
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            let pasted = i.events.iter().find_map(|event| match event {
+                egui::Event::PasteImage(image) => Some(image.clone()),
+                _ => None,
+            });
+            (dropped, pasted)
+        });
+        let in_library = self.screen == Screen::Library;
+        if !dropped.is_empty() {
+            match self.library.selected().filter(|_| in_library) {
+                Some(id) => {
+                    self.library.open_journal_tab();
+                    self.import_screenshots(id, dropped);
+                }
+                None => self.error(
+                    "Ekran görüntüsü eklemek için önce kütüphaneden bir oyun seçin, sonra dosyayı bırakın.",
+                ),
+            }
+        }
+        if let Some(image) = pasted
+            && let Some(id) = self.library.open_journal_of().filter(|_| in_library)
+        {
+            self.store_screenshots(id, move |dir| {
+                let [width, height] = image.resolution();
+                let rgba = image
+                    .pixels()
+                    .iter()
+                    .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+                    .collect();
+                vec![screenshots::save_pixels(width, height, rgba, dir)]
+            });
+        }
+    }
+
+    /// Dosya sürüklenirken nereye ekleneceğini gösterir.
+    fn drop_hint(&self, ctx: &Context) {
+        if self.screen != Screen::Library
+            || self.dialog.is_some()
+            || ctx.input(|i| i.raw.hovered_files.is_empty())
+        {
+            return;
+        }
+        let selected = self.library.selected();
+        let Some(game) = self.games.iter().find(|game| Some(game.id) == selected) else {
+            return;
+        };
+        let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("birak"));
+        let painter = ctx.layer_painter(layer);
+        let area = ctx.content_rect();
+        painter.rect_filled(area, 0.0, theme::SIDE.gamma_multiply(0.85));
+        painter.text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{} günlüğüne eklemek için bırakın", game.name),
+            theme::display(28.0),
+            theme::TEXT,
+        );
+    }
+
+    fn show_viewer(&mut self, ctx: &Context) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let all = &self.journal.screenshots;
+        let Some(shot) = all.iter().find(|shot| Some(shot.id) == self.viewed) else {
+            self.viewed = None;
+            return;
+        };
+        let shots: Vec<&Screenshot> = all.iter().filter(|s| s.game_id == shot.game_id).collect();
+        let game = self.games.iter().find(|game| game.id == shot.game_id);
+        let name = game.map_or("", |game| game.name.as_str());
+        match viewer::show(ctx, shot, &shots, name, &mut self.images) {
+            None => {}
+            Some(viewer::Action::Close) => self.viewed = None,
+            Some(viewer::Action::Show(id)) => self.viewed = Some(id),
+            Some(viewer::Action::Delete(id)) => {
+                self.dialog = Some(Dialog::Confirm(Confirm {
+                    title: "Ekran görüntüsünü sil",
+                    text: "Bu görüntü günlükten ve diskten kalıcı olarak silinsin mi? \
+                           Eklerken seçtiğiniz asıl dosya silinmez."
+                        .to_owned(),
+                    warnings: Vec::new(),
+                    button: "Görüntüyü sil",
+                    action: Confirmed::DeleteScreenshot(id),
+                }));
+            }
         }
     }
 
@@ -821,6 +1121,15 @@ impl App {
                     Confirmed::DeleteBackup { game_id, backup_id } => {
                         self.start_job(game_id, Job::Delete { game_id, backup_id });
                     }
+                    Confirmed::DeleteNote(id) => {
+                        let result = self.db.delete_note(id);
+                        self.finish_journal(result);
+                    }
+                    Confirmed::DeleteSession(id) => {
+                        let result = self.db.delete_session(id);
+                        self.finish_journal(result);
+                    }
+                    Confirmed::DeleteScreenshot(id) => self.delete_screenshot(id),
                 }
             }
         }
@@ -834,8 +1143,10 @@ impl App {
             for cover in covers.into_iter().flatten() {
                 self.discard_cover(cover);
             }
+            self.library.journal.note_saved(id);
         }
         self.finish(result);
+        self.reload_journal();
     }
 
     fn notice_bar(&mut self, ui: &mut Ui) {
@@ -920,13 +1231,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.covers.update(&ctx);
+        self.images.update(&ctx);
+        self.receive_screenshots(&ctx);
         self.notice_bar(ui);
 
         let input = Input {
             games: &self.games,
             launchers: &self.launchers,
             backups: &self.backups,
+            journal: &self.journal,
             running: &self.running,
             busy: &self.busy,
             scanning: self.scan.is_some() && !self.quiet_scan,
@@ -936,6 +1249,7 @@ impl eframe::App for App {
         // düğmeler odağını yitirmez.
         let content = UiBuilder::new().scope_id(Id::unique("icerik"));
         let mut library_action = None;
+        let mut journal_action = None;
         let mut deals_action = None;
         let mut settings_action = None;
         ui.scope_builder(content, |ui| {
@@ -943,7 +1257,12 @@ impl eframe::App for App {
             sidebar::show(ui, &mut self.screen, library, &input, self.wishes.len());
             match self.screen {
                 Screen::Library => {
-                    library_action = library.show(ui, &input, &mut self.covers);
+                    library_action = library.show(ui, &input, &mut self.images);
+                }
+                Screen::Journal => {
+                    let images = &mut self.images;
+                    let view = &mut self.journal_view;
+                    journal_action = view.show(ui, &self.games, &self.journal, images);
                 }
                 Screen::Wishlist => {
                     let input = deals::Input {
@@ -962,16 +1281,27 @@ impl eframe::App for App {
         if let Some(action) = library_action {
             self.run(action, &ctx, frame);
         }
+        match journal_action {
+            None => {}
+            Some(journal::Action::OpenGame(id)) => {
+                self.library.open_journal(id);
+                self.screen = Screen::Library;
+            }
+            Some(journal::Action::OpenScreenshot(id)) => self.viewed = Some(id),
+        }
         if let Some(action) = deals_action {
             self.run_deals(action);
         }
         if let Some(action) = settings_action {
             self.run_settings(action);
         }
+        self.show_viewer(&ctx);
         self.show_dialog(&ctx, frame);
+        self.drop_hint(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.monitor.finish();
         // Başlamış bir yedekleme ya da geri yükleme yarıda kesilmez.
         self.worker.finish();
     }

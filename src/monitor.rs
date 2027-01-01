@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -14,8 +14,9 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-use crate::db::{Game, Source};
+use crate::db::{self, Db, Game, Source};
 use crate::folders;
+use crate::playtime::Recorder;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// Oyun bu kadar yoklamada görünmezse kapanmış sayılır. Açılış ekranından
@@ -158,35 +159,74 @@ impl Tracker {
     }
 }
 
-/// İzleyiciyi başlatır. Dönen kanala her yazılan liste öncekinin yerini alır;
-/// kanal kapanınca izleyici durur.
-pub fn start(
-    on_change: impl Fn(HashSet<i64>) + Send + 'static,
-    on_closed: impl Fn(i64) + Send + 'static,
-) -> Sender<Vec<Matcher>> {
-    let (sender, lists): (_, Receiver<Vec<Matcher>>) = channel();
-    thread::spawn(move || {
-        let mut matchers = Vec::new();
-        let mut tracker = Tracker::default();
-        loop {
-            match lists.recv_timeout(POLL_INTERVAL) {
-                Ok(list) => {
-                    matchers = list;
-                    continue;
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-            let before = tracker.ids();
-            let closed = tracker.update(&running_now(&matchers));
-            let after = tracker.ids();
-            if before != after {
-                on_change(after);
-            }
-            closed.into_iter().for_each(&on_closed);
+/// Süreç izleyicisi. Arayüzden bağımsız çalışır; süreler pencere gizliyken de
+/// kaydedilir.
+pub struct Monitor {
+    lists: Option<Sender<Vec<Matcher>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub fn start(db: Db, report: impl Fn(Change) + Send + 'static) -> Self {
+        let (lists, incoming) = channel();
+        let thread = thread::spawn(move || run(&incoming, Recorder::new(db), &report));
+        Self {
+            lists: Some(lists),
+            thread: Some(thread),
         }
-    });
-    sender
+    }
+
+    /// İzlenecek oyunları değiştirir.
+    pub fn watch(&self, games: Vec<Matcher>) {
+        if let Some(lists) = &self.lists {
+            let _ = lists.send(games);
+        }
+    }
+
+    /// Açık oyunların süresini yazıp izlemeyi bitirir.
+    pub fn finish(&mut self) {
+        self.lists = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub enum Change {
+    /// Açık oyunların yeni listesi
+    Running(HashSet<i64>),
+    Closed(i64),
+    /// Günlüğe oynama süresi yazıldı.
+    TimeRecorded,
+}
+
+fn run(lists: &Receiver<Vec<Matcher>>, mut recorder: Recorder, report: &impl Fn(Change)) {
+    let mut matchers = Vec::new();
+    let mut tracker = Tracker::default();
+    loop {
+        match lists.recv_timeout(POLL_INTERVAL) {
+            Ok(list) => {
+                matchers = list;
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let before = tracker.ids();
+        let seen = running_now(&matchers);
+        let closed = tracker.update(&seen);
+        let after = tracker.ids();
+        if recorder.update(&seen, &after, db::now()) {
+            report(Change::TimeRecorded);
+        }
+        if before != after {
+            report(Change::Running(after));
+        }
+        for id in closed {
+            report(Change::Closed(id));
+        }
+    }
+    recorder.finish();
 }
 
 #[cfg(test)]

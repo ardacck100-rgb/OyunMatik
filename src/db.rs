@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::itad::{Deal, GamePrices};
+use crate::journal::{Journal, Note, Screenshot, Session};
 use crate::money::Money;
 use crate::scan::SourceScan;
 
@@ -260,6 +261,30 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE games ADD COLUMN fetched_cover TEXT;
     ALTER TABLE games ADD COLUMN cover_tried_at INTEGER;
 ",
+    "
+    CREATE TABLE play_sessions (
+        id         INTEGER PRIMARY KEY,
+        game_id    INTEGER NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        started_at INTEGER NOT NULL,
+        ended_at   INTEGER NOT NULL,
+        seconds    INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX play_sessions_by_game ON play_sessions (game_id);
+    CREATE TABLE notes (
+        id         INTEGER PRIMARY KEY,
+        game_id    INTEGER NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        written_at INTEGER NOT NULL,
+        text       TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX notes_by_game ON notes (game_id);
+    CREATE TABLE screenshots (
+        id       INTEGER PRIMARY KEY,
+        game_id  INTEGER NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        taken_at INTEGER NOT NULL,
+        path     TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX screenshots_by_game ON screenshots (game_id);
+",
 ];
 
 pub struct Db {
@@ -288,6 +313,11 @@ impl Db {
         tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
         tx.commit()?;
         Ok(Self { conn })
+    }
+
+    #[cfg(test)]
+    pub fn memory() -> Self {
+        Self::with_connection(Connection::open_in_memory().unwrap()).unwrap()
     }
 
     pub fn games(&self) -> Result<Vec<Game>> {
@@ -467,6 +497,125 @@ impl Db {
     pub fn delete_backup(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM backups WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn sessions(&self) -> Result<Vec<Session>> {
+        let sessions = self
+            .conn
+            .prepare(
+                "SELECT id, game_id, started_at, ended_at, seconds FROM play_sessions
+                 ORDER BY started_at DESC, id DESC",
+            )?
+            .query_map([], |row| {
+                Ok(Session {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    ended_at: row.get(3)?,
+                    seconds: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(sessions)
+    }
+
+    pub fn journal(&self) -> Result<Journal> {
+        let notes = self
+            .conn
+            .prepare(
+                "SELECT id, game_id, written_at, text FROM notes
+                 ORDER BY written_at DESC, id DESC",
+            )?
+            .query_map([], |row| {
+                Ok(Note {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    written_at: row.get(2)?,
+                    text: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let screenshots = self
+            .conn
+            .prepare(
+                "SELECT id, game_id, taken_at, path FROM screenshots
+                 ORDER BY taken_at DESC, id DESC",
+            )?
+            .query_map([], |row| {
+                Ok(Screenshot {
+                    id: row.get(0)?,
+                    game_id: row.get(1)?,
+                    taken_at: row.get(2)?,
+                    path: row.get::<_, String>(3)?.into(),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Journal::new(self.sessions()?, notes, screenshots))
+    }
+
+    pub fn add_session(
+        &self,
+        game_id: i64,
+        started_at: i64,
+        ended_at: i64,
+        seconds: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO play_sessions (game_id, started_at, ended_at, seconds)
+             VALUES (?1, ?2, ?3, ?4)",
+            [game_id, started_at, ended_at, seconds],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn extend_session(&self, id: i64, ended_at: i64, seconds: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE play_sessions SET ended_at = ?2, seconds = ?3 WHERE id = ?1",
+            [id, ended_at, seconds],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM play_sessions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn add_note(&self, game_id: i64, text: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO notes (game_id, written_at, text) VALUES (?1, ?2, ?3)",
+            params![game_id, now(), text],
+        )?;
+        Ok(())
+    }
+
+    /// Notun yazıldığı tarih değişmez.
+    pub fn edit_note(&self, id: i64, text: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET text = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_note(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn add_screenshot(&self, game_id: i64, taken_at: i64, path: &Path) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO screenshots (game_id, taken_at, path) VALUES (?1, ?2, ?3)",
+            params![game_id, taken_at, path_text(path)],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_screenshot(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM screenshots WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -732,7 +881,7 @@ mod tests {
     use crate::scan::FoundGame;
 
     fn memory() -> Db {
-        Db::with_connection(Connection::open_in_memory().unwrap()).unwrap()
+        Db::memory()
     }
 
     fn scan(ids: &[&str], complete: bool) -> SourceScan {
@@ -840,6 +989,41 @@ mod tests {
         );
         assert!(db.mark_once("ipucu").unwrap());
         assert!(!db.mark_once("ipucu").unwrap());
+    }
+
+    #[test]
+    fn journal_belongs_to_its_game() {
+        let mut db = memory();
+        db.apply_scans(&[scan(&["1"], true)]).unwrap();
+        let steam = db.games().unwrap()[0].id;
+        let manual = ManualGame {
+            name: "Işık".into(),
+            exe_path: "C:\\i.exe".into(),
+            launch_args: String::new(),
+        };
+        let removed = db.add_manual(&manual).unwrap();
+        for id in [steam, removed] {
+            db.add_session(id, 100, 200, 100).unwrap();
+            db.add_note(id, "ilk").unwrap();
+            db.add_screenshot(id, 150, Path::new("g.png")).unwrap();
+        }
+        db.delete_manual(removed).unwrap();
+        let journal = db.journal().unwrap();
+        assert_eq!(journal.sessions.len(), 1);
+        assert_eq!(journal.screenshots[0].path, Path::new("g.png"));
+        let note = journal.notes[0].clone();
+        db.edit_note(note.id, "son").unwrap();
+        let edited = db.journal().unwrap().notes[0].clone();
+        assert_eq!(
+            (edited.written_at, edited.text.as_str()),
+            (note.written_at, "son")
+        );
+        assert!(db.add_note(removed, "yok").is_err());
+
+        db.delete_note(note.id).unwrap();
+        db.delete_session(journal.sessions[0].id).unwrap();
+        db.delete_screenshot(journal.screenshots[0].id).unwrap();
+        assert!(db.journal().unwrap().days.is_empty());
     }
 
     #[test]
