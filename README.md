@@ -88,7 +88,9 @@ ekran görüntüleri (`ekran-goruntuleri`) ve seçtiğiniz ya da indirilen kapak
 
 1. `Cargo.toml` içindeki `version` değerini yükseltip `cargo check` çalıştırın (`Cargo.lock` da
    güncellenir), `SURUM_NOTLARI.md` dosyasına bu sürümde değişenleri yazın ve gönderin.
-2. Aynı numarayla etiket gönderin: `git tag v0.5.1 && git push origin v0.5.1`
+2. Aynı numarayla etiket gönderin: `git tag v0.5.1 && git push origin v0.5.1`.
+   GitHub'ın "Draft a new release" sayfasından da etiket oluşturabilirsiniz; program dosyası hazır
+   olana kadar görünmemesi için "Set as a pre-release" kutusunu işaretleyin.
 
 GitHub Actions programı Windows'ta test edip derler ve sürümü herkese açık olarak yayımlar; kurulu
 kopyalar onu kendiliğinden bulur.
