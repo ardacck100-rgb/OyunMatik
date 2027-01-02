@@ -506,7 +506,7 @@ impl App {
         match action {
             deals::Action::Search(query) => check(Command::Search(query)),
             deals::Action::Refresh => check(Command::CheckAll),
-            deals::Action::Add(hit) => match self.db.add_wish(&hit.id, &hit.title) {
+            deals::Action::Add(hit) => match self.db.add_wish(hit.catalog, &hit.id, &hit.title) {
                 Ok(id) => {
                     check(Command::CheckOne(id));
                     self.deals.select(id);
@@ -537,7 +537,6 @@ impl App {
                 }
             }
             deals::Action::OpenUrl(url) => self.open_url(url),
-            deals::Action::OpenWebsite => self.open_url(itad::WEBSITE.to_owned()),
             deals::Action::OpenSettings => self.screen = Screen::Settings,
         }
     }

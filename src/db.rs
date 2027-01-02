@@ -5,10 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
-use crate::itad::{Deal, GamePrices};
 use crate::journal::{Journal, Note, Screenshot, Session};
 use crate::money::Money;
 use crate::scan::SourceScan;
+use crate::shops::{Catalog, Deal, GamePrices};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -145,7 +145,9 @@ const COVER_RETRY_SECONDS: i64 = 7 * 24 * 3600;
 #[derive(Debug, Clone)]
 pub struct Wish {
     pub id: i64,
-    pub itad_id: String,
+    pub catalog: Catalog,
+    /// Oyunun fiyat kaynağındaki kimliği
+    pub catalog_id: String,
     pub title: String,
     pub target: Option<Money>,
     /// Bildirimi en son gönderilen fiyat (kuruş).
@@ -321,6 +323,51 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX screenshots_by_game ON screenshots (game_id);
 ",
+    "
+    -- Yeni mağazalar eklenebilsin diye source sütunundaki kısıt kalkar. SQLite
+    -- kısıtı değiştiremez; tablo yeniden oluşturulur.
+    CREATE TABLE games_new (
+        id              INTEGER PRIMARY KEY,
+        source          TEXT NOT NULL,
+        -- Mağazadaki kimlik ya da elle eklenende küçük harfli dosya yolu
+        source_id       TEXT NOT NULL,
+        name            TEXT NOT NULL,
+        install_dir     TEXT NOT NULL,
+        exe_path        TEXT,
+        launch_args     TEXT NOT NULL DEFAULT '',
+        launch_uri      TEXT,
+        size_bytes      INTEGER,
+        store_cover     TEXT,
+        custom_cover    TEXT,
+        installed       INTEGER NOT NULL DEFAULT 1,
+        hidden          INTEGER NOT NULL DEFAULT 0,
+        added_at        INTEGER NOT NULL,
+        save_dir        TEXT,
+        -- Mağazanın verdiği kapak adresi ve internetten indirilen kapak
+        cover_url       TEXT,
+        fetched_cover   TEXT,
+        cover_tried_at  INTEGER,
+        -- Mağazanın saydığı toplam süre ve son oynama zamanı
+        store_seconds   INTEGER,
+        store_played_at INTEGER,
+        UNIQUE (source, source_id)
+    ) STRICT;
+    INSERT INTO games_new (
+        id, source, source_id, name, install_dir, exe_path, launch_args, launch_uri,
+        size_bytes, store_cover, custom_cover, installed, hidden, added_at, save_dir,
+        cover_url, fetched_cover, cover_tried_at
+    ) SELECT
+        id, source, source_id, name, install_dir, exe_path, launch_args, launch_uri,
+        size_bytes, store_cover, custom_cover, installed, hidden, added_at, save_dir,
+        cover_url, fetched_cover, cover_tried_at
+    FROM games;
+    DROP TABLE games;
+    ALTER TABLE games_new RENAME TO games;
+
+    -- Fiyatın sorulduğu yer ve oyunun oradaki kimliği
+    ALTER TABLE wishlist RENAME COLUMN itad_id TO catalog_id;
+    ALTER TABLE wishlist ADD COLUMN catalog TEXT NOT NULL DEFAULT 'itad';
+",
 ];
 
 pub struct Db {
@@ -336,7 +383,9 @@ impl Db {
     }
 
     fn with_connection(mut conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "foreign_keys", true)?;
+        // Şema değişirken kapalı olmalı: yeniden oluşturulan tablonun eskisi
+        // silinince ona bağlı yedek ve günlük kayıtları da silinirdi.
+        conn.pragma_update(None, "foreign_keys", false)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let version = version as usize;
@@ -348,6 +397,7 @@ impl Db {
         }
         tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
         tx.commit()?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self { conn })
     }
 
@@ -700,14 +750,15 @@ impl Db {
         let mut wishes = self
             .conn
             .prepare(
-                "SELECT id, itad_id, title, target_cents, target_currency, notified_cents,
-                        low_cents, low_currency, checked_at
+                "SELECT id, catalog_id, title, target_cents, target_currency, notified_cents,
+                        low_cents, low_currency, checked_at, catalog
                  FROM wishlist ORDER BY id",
             )?
             .query_map([], |row| {
                 Ok(Wish {
                     id: row.get(0)?,
-                    itad_id: row.get(1)?,
+                    catalog: Catalog::from_key(&row.get::<_, String>(9)?),
+                    catalog_id: row.get(1)?,
                     title: row.get(2)?,
                     target: money(row.get(3)?, row.get(4)?),
                     notified: row.get(5)?,
@@ -741,15 +792,16 @@ impl Db {
     }
 
     /// Oyun zaten listedeyse var olan kaydın kimliğini döndürür.
-    pub fn add_wish(&self, itad_id: &str, title: &str) -> Result<i64> {
+    pub fn add_wish(&self, catalog: Catalog, id: &str, title: &str) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO wishlist (itad_id, title, added_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (itad_id) DO NOTHING",
-            params![itad_id, title, now()],
+            "INSERT INTO wishlist (catalog, catalog_id, title, added_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (catalog_id) DO NOTHING",
+            params![catalog.key(), id, title, now()],
         )?;
         Ok(self.conn.query_row(
-            "SELECT id FROM wishlist WHERE itad_id = ?1",
-            [itad_id],
+            "SELECT id FROM wishlist WHERE catalog_id = ?1",
+            [id],
             |row| row.get(0),
         )?)
     }
@@ -1032,6 +1084,41 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_the_games_table_keeps_everything_linked_to_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..5] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO games (id, source, source_id, name, install_dir, save_dir, hidden,
+                                fetched_cover, added_at)
+             VALUES (7, 'epic', 'abc', 'Hades', 'D:\\Hades', 'D:\\Kayıt', 1, 'k.png', 0);
+             INSERT INTO backups (game_id, created_at, kind, path, source_dir, size_bytes,
+                                  file_count, fingerprint)
+             VALUES (7, 1, 'manual', 'y', 'D:\\Kayıt', 1, 1, 'x');
+             INSERT INTO play_sessions (game_id, started_at, ended_at, seconds)
+             VALUES (7, 100, 200, 100);
+             INSERT INTO notes (game_id, written_at, text) VALUES (7, 150, 'not');
+             INSERT INTO wishlist (itad_id, title, added_at) VALUES ('uuid', 'Portal', 0);
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        let db = Db::with_connection(conn).unwrap();
+        let game = &db.games().unwrap()[0];
+        assert_eq!((game.id, game.source, game.hidden), (7, Source::Epic, true));
+        assert_eq!(game.save_dir.as_deref(), Some(Path::new("D:\\Kayıt")));
+        assert_eq!(game.cover.as_deref(), Some(Path::new("k.png")));
+        assert_eq!(db.backups().unwrap()[0].game_id, 7);
+        assert_eq!(db.journal().unwrap().notes.len(), 1);
+        assert_eq!(db.wishes().unwrap()[0].catalog, Catalog::Itad);
+
+        // Bağlar hâlâ geçerli: olmayan oyuna kayıt eklenemez, silinen oyununki silinir.
+        assert!(db.add_session(8, 0, 1, 1).is_err());
+        db.conn.execute("DELETE FROM games", []).unwrap();
+        assert!(db.backups().unwrap().is_empty() && db.sessions().unwrap().is_empty());
+    }
+
+    #[test]
     fn journal_belongs_to_its_game() {
         let mut db = memory();
         db.apply_scans(&[scan(&["1"], true)]).unwrap();
@@ -1091,8 +1178,8 @@ mod tests {
     #[test]
     fn wishlist_keeps_prices_and_targets() {
         let db = memory();
-        let id = db.add_wish("uuid", "Hades").unwrap();
-        assert_eq!(db.add_wish("uuid", "Hades").unwrap(), id);
+        let id = db.add_wish(Catalog::Steam, "1145360", "Hades").unwrap();
+        assert_eq!(db.add_wish(Catalog::Steam, "1145360", "Hades").unwrap(), id);
         let price = Money::new(25_000, "TRY");
         let deal = Deal {
             shop: "Epic".into(),
@@ -1110,6 +1197,7 @@ mod tests {
         db.store_prices(id, &prices, Some(25_000)).unwrap();
         db.store_prices(id, &prices, Some(25_000)).unwrap();
         let wish = &db.wishes().unwrap()[0];
+        assert_eq!(wish.catalog, Catalog::Steam);
         assert_eq!(wish.deals, [deal]);
         assert_eq!(wish.history_low, prices.history_low);
         assert_eq!(

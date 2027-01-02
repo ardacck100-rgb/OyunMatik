@@ -1,11 +1,14 @@
 //! İstek listesindeki fiyatları düzenli olarak denetleyen iş parçacığı.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
 use crate::db::{self, Db, Wish};
-use crate::itad::{ApiError, Client, Deal, SearchHit};
+use crate::itad;
+use crate::shops::{Catalog, Deal, GamePrices, SearchHit};
+use crate::steam_store;
 
 /// Ayarlar tablosundaki adlar
 pub const API_KEY: &str = "itad_key";
@@ -55,7 +58,8 @@ pub fn start(db: Db, report: impl Fn(Update) + Send + 'static) -> Sender<Command
     let (sender, commands) = channel();
     let checker = Checker {
         db,
-        client: Client::new(),
+        itad: itad::Client::new(),
+        steam: steam_store::Client::new(),
     };
     thread::spawn(move || run(&checker, &commands, &report));
     sender
@@ -91,7 +95,7 @@ fn run(checker: &Checker, commands: &Receiver<Command>, report: &impl Fn(Update)
                 let result = checker.search(&query);
                 report(Update::Found { query, result });
             }
-            Command::TestKey => report(Update::KeyTested(checker.search("Portal").map(|_| ()))),
+            Command::TestKey => report(Update::KeyTested(checker.test_key())),
             Command::CheckAll => {
                 report(Update::Checking);
                 let result = checker.check(None, report);
@@ -120,15 +124,13 @@ fn is_due(now: i64, last_check: i64, last_attempt: i64) -> bool {
 
 struct Checker {
     db: Db,
-    client: Client,
+    itad: itad::Client,
+    steam: steam_store::Client,
 }
 
 impl Checker {
-    fn key(&self) -> Result<String, String> {
-        self.db
-            .setting(API_KEY)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Önce Ayarlar'dan IsThereAnyDeal API anahtarınızı girin.".to_owned())
+    fn key(&self) -> Result<Option<String>, String> {
+        self.db.setting(API_KEY).map_err(|e| e.to_string())
     }
 
     /// Hiç denetlenmediyse 0.
@@ -138,36 +140,99 @@ impl Checker {
     }
 
     fn has_work(&self) -> bool {
-        self.key().is_ok() && self.db.wishes().is_ok_and(|wishes| !wishes.is_empty())
+        let has_key = self.key().is_ok_and(|key| key.is_some());
+        let checkable = |wish: &Wish| has_key || wish.catalog == Catalog::Steam;
+        self.db
+            .wishes()
+            .is_ok_and(|wishes| wishes.iter().any(checkable))
     }
 
+    fn test_key(&self) -> Result<(), String> {
+        let key = self.key()?.unwrap_or_default();
+        match self.itad.search(&key, "Portal") {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.explain(Catalog::Itad)),
+        }
+    }
+
+    /// Anahtar girilmişse bütün mağazalarda, yoksa Steam'de arar.
     fn search(&self, query: &str) -> Result<Vec<SearchHit>, String> {
-        let key = self.key()?;
-        self.client
-            .search(&key, query)
-            .map_err(|e: ApiError| e.to_string())
+        match self.key()? {
+            Some(key) => self
+                .itad
+                .search(&key, query)
+                .map_err(|error| error.explain(Catalog::Itad)),
+            None => self
+                .steam
+                .search(query)
+                .map_err(|error| error.explain(Catalog::Steam)),
+        }
+    }
+
+    fn prices(
+        &self,
+        catalog: Catalog,
+        ids: &[String],
+    ) -> Result<HashMap<String, GamePrices>, String> {
+        let prices = match catalog {
+            Catalog::Steam => self.steam.prices(ids),
+            Catalog::Itad => {
+                let key = self.key()?.ok_or(
+                    "IsThereAnyDeal ile eklediğiniz oyunların fiyatı için Ayarlar'dan API \
+                     anahtarınızı girin.",
+                )?;
+                self.itad.prices(&key, ids)
+            }
+        };
+        prices.map_err(|error| error.explain(catalog))
     }
 
     fn check(&self, only: Option<i64>, report: &impl Fn(Update)) -> Result<(), String> {
-        let key = self.key()?;
+        let mut problem = None;
+        let mut reached = Vec::new();
+        let mut any_checked = false;
+        for catalog in [Catalog::Steam, Catalog::Itad] {
+            // Bir kaynaktaki sorun diğerinin fiyatlarını engellemez.
+            match self.check_catalog(catalog, only, &mut reached) {
+                Ok(checked) => any_checked |= checked,
+                Err(error) => problem = Some(error),
+            }
+        }
+        if only.is_none() && any_checked {
+            self.db
+                .set_setting(LAST_CHECK, &db::now().to_string())
+                .map_err(|e| e.to_string())?;
+        }
+        if !reached.is_empty() {
+            report(Update::TargetsReached(reached));
+        }
+        problem.map_or(Ok(()), Err)
+    }
+
+    /// Fiyatı sorulan oyun varsa `true` döner.
+    fn check_catalog(
+        &self,
+        catalog: Catalog,
+        only: Option<i64>,
+        reached: &mut Vec<Reached>,
+    ) -> Result<bool, String> {
         let wishes = || -> Result<Vec<Wish>, String> {
             let mut wishes = self.db.wishes().map_err(|e| e.to_string())?;
-            wishes.retain(|wish| only.is_none_or(|id| wish.id == id));
+            wishes.retain(|wish| wish.catalog == catalog && only.is_none_or(|id| wish.id == id));
             Ok(wishes)
         };
-        let ids: Vec<String> = wishes()?.into_iter().map(|wish| wish.itad_id).collect();
+        let ids: Vec<String> = wishes()?.into_iter().map(|wish| wish.catalog_id).collect();
         if ids.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        let prices = self.client.prices(&key, &ids).map_err(|e| e.to_string())?;
+        let prices = self.prices(catalog, &ids)?;
 
-        let mut reached = Vec::new();
         // İstek sürerken liste ya da hedefler değişmiş olabilir; yeniden okunur.
         for wish in wishes()? {
-            if !ids.contains(&wish.itad_id) {
+            if !ids.contains(&wish.catalog_id) {
                 continue;
             }
-            let found = prices.get(&wish.itad_id).cloned().unwrap_or_default();
+            let found = prices.get(&wish.catalog_id).cloned().unwrap_or_default();
             let (notified, hit) = evaluate(&wish, &found.deals);
             self.db
                 .store_prices(wish.id, &found, notified)
@@ -181,15 +246,7 @@ impl Checker {
                 });
             }
         }
-        if only.is_none() {
-            self.db
-                .set_setting(LAST_CHECK, &db::now().to_string())
-                .map_err(|e| e.to_string())?;
-        }
-        if !reached.is_empty() {
-            report(Update::TargetsReached(reached));
-        }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -235,7 +292,8 @@ mod tests {
     fn wish(target: Option<Money>) -> Wish {
         Wish {
             id: 1,
-            itad_id: "a".into(),
+            catalog: Catalog::Steam,
+            catalog_id: "a".into(),
             title: "Hades".into(),
             target,
             notified: None,

@@ -4,13 +4,13 @@
 //! gelen veriler ve mağaza bağlantıları değiştirilmeden kullanılır.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use serde_json::Value;
 use ureq::Agent;
 
 use crate::http;
 use crate::money::{LIRA, Money};
+use crate::shops::{Catalog, Deal, GamePrices, Result, SearchHit, read, unexpected};
 
 const BASE_URL: &str = "https://api.isthereanydeal.com";
 pub const WEBSITE: &str = "https://isthereanydeal.com";
@@ -19,70 +19,6 @@ pub const KEY_PAGE: &str = "https://isthereanydeal.com/apps/my/";
 const COUNTRY: &str = "TR";
 const MAX_IDS: usize = 200;
 const MAX_RESULTS: &str = "12";
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchHit {
-    pub id: String,
-    pub title: String,
-    /// "Ek paket" gibi, oyun olmayan sonuçları ayırt eden açıklama.
-    pub note: Option<&'static str>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Deal {
-    pub shop: String,
-    pub price: Money,
-    pub regular: Money,
-    /// İndirim yüzdesi
-    pub cut: u8,
-    /// Fiyatın geçerli olması için gereken kupon kodu
-    pub voucher: Option<String>,
-    pub url: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GamePrices {
-    pub history_low: Option<Money>,
-    /// Önce TL fiyatlar; her para birimi kendi içinde ucuzdan pahalıya.
-    pub deals: Vec<Deal>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum ApiError {
-    BadKey,
-    TooManyRequests,
-    Offline,
-    /// Sunucunun sertifikası doğrulanamadı; içinde teknik ayrıntı vardır.
-    Insecure(String),
-    Other(String),
-}
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadKey => write!(
-                f,
-                "IsThereAnyDeal API anahtarını kabul etmedi. Ayarlar'dan anahtarı kontrol edin."
-            ),
-            Self::TooManyRequests => write!(
-                f,
-                "IsThereAnyDeal çok fazla istek aldı. Birkaç dakika sonra yeniden deneyin."
-            ),
-            Self::Offline => write!(
-                f,
-                "IsThereAnyDeal'e ulaşılamadı. İnternet bağlantınızı kontrol edin."
-            ),
-            Self::Insecure(detail) => write!(
-                f,
-                "IsThereAnyDeal ile güvenli bağlantı kurulamadı. Bilgisayarınızın tarih ve saatini \
-                 kontrol edin. ({detail})"
-            ),
-            Self::Other(reason) => write!(f, "IsThereAnyDeal'den fiyat alınamadı: {reason}"),
-        }
-    }
-}
-
-type Result<T> = std::result::Result<T, ApiError>;
 
 pub struct Client {
     agent: Agent,
@@ -134,51 +70,13 @@ impl Client {
     }
 }
 
-fn read(
-    response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<Value> {
-    let mut response = response.map_err(|error| match error {
-        error if http::is_tls_problem(&error) => ApiError::Insecure(error.to_string()),
-        ureq::Error::Io(_)
-        | ureq::Error::Timeout(_)
-        | ureq::Error::HostNotFound
-        | ureq::Error::ConnectionFailed => ApiError::Offline,
-        other => ApiError::Other(other.to_string()),
-    })?;
-    match response.status().as_u16() {
-        200..=299 => {}
-        401 | 403 => return Err(ApiError::BadKey),
-        429 => return Err(ApiError::TooManyRequests),
-        status => {
-            let reason = response
-                .body_mut()
-                .read_to_string()
-                .ok()
-                .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-                .and_then(|json| json["reason_phrase"].as_str().map(str::to_owned))
-                .unwrap_or_default();
-            return Err(ApiError::Other(
-                format!("sunucu hatası {status} {reason}").trim().to_owned(),
-            ));
-        }
-    }
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|_| ApiError::Offline)?;
-    serde_json::from_str(&body).map_err(|_| unexpected())
-}
-
-fn unexpected() -> ApiError {
-    ApiError::Other("yanıt beklenen biçimde değil".to_owned())
-}
-
 fn parse_search(json: &Value) -> Result<Vec<SearchHit>> {
     json.as_array()
         .ok_or_else(unexpected)?
         .iter()
         .map(|game| {
             Some(SearchHit {
+                catalog: Catalog::Itad,
                 id: game["id"].as_str()?.to_owned(),
                 title: game["title"].as_str()?.to_owned(),
                 note: match game["type"].as_str() {
@@ -236,11 +134,11 @@ fn parse_money(price: &Value) -> Option<Money> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use crate::shops::ApiError;
+    use crate::shops::tests::serve_url;
     use serde_json::json;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     fn price(cents: i64, currency: &str) -> Value {
         json!({"amount": cents as f64 / 100.0, "amountInt": cents, "currency": currency})
@@ -257,32 +155,9 @@ pub(crate) mod tests {
         })
     }
 
-    /// Tek isteğe verilen yanıtı döndüren yerel sunucu; gelen isteği de verir.
     fn serve(status: &str, body: String) -> (Client, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let reply = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let count = stream.read(&mut buffer).unwrap();
-                request.extend_from_slice(&buffer[..count]);
-                let text = String::from_utf8_lossy(&request).into_owned();
-                let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                    !head.starts_with("POST") || body.trim_end().ends_with(']')
-                });
-                if complete || count == 0 {
-                    stream.write_all(reply.as_bytes()).unwrap();
-                    return text;
-                }
-            }
-        });
-        (Client::with_base_url(url), handle)
+        let (url, server) = serve_url(status, body);
+        (Client::with_base_url(url), server)
     }
 
     #[test]

@@ -9,7 +9,6 @@ use eframe::egui::{
 
 use super::theme;
 use crate::platform;
-use crate::prices::CHECK_HOURS;
 use crate::update::{self, Release};
 
 pub enum Action {
@@ -106,10 +105,9 @@ impl SettingsView {
                     ui.label(RichText::new("IsThereAnyDeal API anahtarı").font(theme::bold(16.0)));
                 hint(
                     ui,
-                    &format!(
-                        "İstek listenizdeki fiyatlar bu anahtarla {CHECK_HOURS} saatte bir alınır. \
-                         Anahtar yalnızca bu bilgisayarda saklanır."
-                    ),
+                    "İsteğe bağlı. Anahtar olmadan yalnızca Steam fiyatları izlenir. Anahtar \
+                     girerseniz bundan sonra eklediğiniz oyunların fiyatına bütün mağazalarda \
+                     bakılır. Anahtar yalnızca bu bilgisayarda saklanır.",
                 );
                 ui.add(
                     TextEdit::singleline(&mut self.key)

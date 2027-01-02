@@ -8,9 +8,10 @@ use eframe::egui::{
 
 use super::theme;
 use crate::db::Wish;
-use crate::itad::{Deal, SearchHit};
+use crate::itad;
 use crate::money::{LIRA, Money, currency_label, parse_cents};
 use crate::prices::CHECK_HOURS;
+use crate::shops::{Catalog, Deal, SearchHit};
 use crate::text::format_date;
 
 pub enum Action {
@@ -20,7 +21,6 @@ pub enum Action {
     SetTarget(i64, Option<Money>),
     Refresh,
     OpenUrl(String),
-    OpenWebsite,
     OpenSettings,
 }
 
@@ -95,10 +95,6 @@ impl DealsView {
             bottom: 12,
         });
         CentralPanel::default().frame(frame).show(ui, |ui| {
-            if !input.has_key {
-                no_key(ui, &mut action);
-                return;
-            }
             self.toolbar(ui, input, &mut action);
             Panel::bottom("fiyat-kaynagi")
                 .frame(Frame::new())
@@ -176,7 +172,7 @@ impl DealsView {
         });
         for hit in hits {
             ui.horizontal(|ui| {
-                let listed = input.wishes.iter().any(|wish| wish.itad_id == hit.id);
+                let listed = input.wishes.iter().any(|wish| wish.catalog_id == hit.id);
                 let label = if listed { "Listede" } else { "Ekle" };
                 let button = Button::new(label).min_size(vec2(72.0, 30.0));
                 if ui.add_enabled(!listed, button).clicked() {
@@ -274,6 +270,9 @@ impl DealsView {
                 ui.label(RichText::new("Mağazalar").font(theme::bold(15.0)));
                 if wish.deals.is_empty() {
                     let text = match wish.checked_at {
+                        Some(_) if wish.catalog == Catalog::Steam => {
+                            "Steam'de satış fiyatı yok; oyun ücretsiz ya da henüz satışta değil."
+                        }
                         Some(_) => "Türkiye'de satışta olan bir mağaza bulunamadı.",
                         None => "Fiyatlar henüz alınmadı.",
                     };
@@ -403,7 +402,7 @@ fn paint_prices(ui: &Ui, rect: Rect, wish: &Wish, best: &[&Deal]) -> f32 {
     let painter = ui.painter();
     if best.is_empty() {
         let text = if wish.checked_at.is_some() {
-            "Satışta değil"
+            "Fiyatı yok"
         } else {
             "Fiyat bekleniyor"
         };
@@ -502,21 +501,6 @@ fn deal_row(ui: &mut Ui, deal: &Deal, action: &mut Option<Action>) {
     });
 }
 
-fn no_key(ui: &mut Ui, action: &mut Option<Action>) {
-    ui.add_space(ui.available_height() * 0.28);
-    message(
-        ui,
-        "Fiyatlar için API anahtarı gerekiyor",
-        "Oyun fiyatları IsThereAnyDeal'den alınır. Anahtarınızı bir kez Ayarlar'a girmeniz yeterli.",
-    );
-    ui.vertical_centered(|ui| {
-        ui.add_space(8.0);
-        if theme::primary_button(ui, "Ayarları aç", true, 140.0).clicked() {
-            *action = Some(Action::OpenSettings);
-        }
-    });
-}
-
 fn message(ui: &mut Ui, title: &str, text: &str) {
     ui.vertical_centered(|ui| {
         ui.label(RichText::new(title).font(theme::display(28.0)));
@@ -533,20 +517,25 @@ fn footer(ui: &mut Ui, input: &Input<'_>, action: &mut Option<Action>) {
         ui.label(RichText::new(problem).small().color(theme::DANGER));
     }
     ui.horizontal(|ui| {
+        let small = |text: &str| RichText::new(text).small();
         let checked = input.wishes.iter().filter_map(|wish| wish.checked_at).min();
-        let text = match checked {
-            Some(time) => format!(
-                "Fiyatlar {} itibarıyla; {CHECK_HOURS} saatte bir yenilenir. Kaynak:",
+        if let Some(time) = checked {
+            let text = format!(
+                "Fiyatlar {} itibarıyla; {CHECK_HOURS} saatte bir yenilenir.",
                 format_date(time)
-            ),
-            None => "Fiyat kaynağı:".to_owned(),
-        };
-        ui.label(RichText::new(text).small().color(theme::MUTED));
-        if ui
-            .link(RichText::new("IsThereAnyDeal.com").small())
-            .clicked()
-        {
-            *action = Some(Action::OpenWebsite);
+            );
+            ui.label(small(&text).color(theme::MUTED));
+        }
+        if input.has_key {
+            ui.label(small("Kaynak:").color(theme::MUTED));
+            if ui.link(small("IsThereAnyDeal.com")).clicked() {
+                *action = Some(Action::OpenUrl(itad::WEBSITE.to_owned()));
+            }
+        } else {
+            ui.label(small("Kaynak: Steam.").color(theme::MUTED));
+            if ui.link(small("Diğer mağazalar için")).clicked() {
+                *action = Some(Action::OpenSettings);
+            }
         }
     });
 }
