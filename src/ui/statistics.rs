@@ -144,6 +144,7 @@ impl StatisticsView {
     }
 
     fn controls(&mut self, ui: &mut Ui, today: NaiveDate, oldest: Option<NaiveDate>) {
+        let narrow = ui.available_width() < 480.0;
         ui.horizontal(|ui| {
             for (unit, label) in [(Unit::Week, "Haftalık"), (Unit::Month, "Aylık")] {
                 let button = Button::selectable(self.unit == unit, label);
@@ -154,28 +155,39 @@ impl StatisticsView {
                     };
                 }
             }
-            let name = match self.unit {
-                Unit::Week => "hafta",
-                Unit::Month => "ay",
-            };
-            let first = self.unit.spans(today, self.back, SHOWN);
-            let first = first.first().map(|span| span.first);
-            let has_older = oldest
-                .zip(first)
-                .is_some_and(|(oldest, first)| oldest < first);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let newer = Button::new(format!("Sonraki {SHOWN} {name}"));
-                if ui.add_enabled(self.back > 0, newer).clicked() {
-                    self.back = self.back.saturating_sub(SHOWN);
-                    self.selected = None;
-                }
-                let older = Button::new(format!("Önceki {SHOWN} {name}"));
-                if ui.add_enabled(has_older, older).clicked() {
-                    self.back += SHOWN;
-                    self.selected = None;
-                }
-            });
+            if !narrow {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.paging(ui, today, oldest);
+                });
+            }
         });
+        if narrow {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                self.paging(ui, today, oldest);
+            });
+        }
+    }
+
+    /// Daha eski ve daha yeni dönemlere geçiş; sağdan sola eklenir.
+    fn paging(&mut self, ui: &mut Ui, today: NaiveDate, oldest: Option<NaiveDate>) {
+        let name = match self.unit {
+            Unit::Week => "hafta",
+            Unit::Month => "ay",
+        };
+        let first = self.unit.span(today, self.back + SHOWN - 1);
+        let has_older = oldest
+            .zip(first)
+            .is_some_and(|(oldest, first)| oldest < first.first);
+        let newer = Button::new(format!("Sonraki {SHOWN} {name}"));
+        if ui.add_enabled(self.back > 0, newer).clicked() {
+            self.back = self.back.saturating_sub(SHOWN);
+            self.selected = None;
+        }
+        let older = Button::new(format!("Önceki {SHOWN} {name}"));
+        if ui.add_enabled(has_older, older).clicked() {
+            self.back += SHOWN;
+            self.selected = None;
+        }
     }
 }
 
@@ -267,6 +279,8 @@ fn chart(ui: &mut Ui, unit: Unit, bars: &[Bar], chosen: Span) -> Option<NaiveDat
 
     let mut clicked = None;
     let slot = plot.width() / bars.len() as f32;
+    // Dar pencerede etiketler birbirine girmesin; sonuncusu hep yazılır.
+    let label_every = (44.0 / slot).ceil().max(1.0) as usize;
     for (index, bar) in bars.iter().enumerate() {
         let left = plot.left() + slot * index as f32;
         // Kısa çubuğa da kolay tıklansın diye bütün sütun tıklanabilir.
@@ -311,13 +325,13 @@ fn chart(ui: &mut Ui, unit: Unit, bars: &[Bar], chosen: Span) -> Option<NaiveDat
             };
             ui.painter().rect_filled(shape, radius, color);
             if selected {
-                ui.painter().text(
-                    pos2(center, shape.top() - 4.0),
-                    Align2::CENTER_BOTTOM,
-                    &duration,
-                    theme::bold(13.0),
-                    theme::TEXT,
-                );
+                let font = theme::bold(13.0);
+                let value = ui
+                    .painter()
+                    .layout_no_wrap(duration.clone(), font, theme::TEXT);
+                let left = (center - value.size().x / 2.0).min(area.right() - value.size().x);
+                let top = shape.top() - 4.0 - value.size().y;
+                ui.painter().galley(pos2(left, top), value, theme::TEXT);
             }
         }
         let label = match unit {
@@ -325,13 +339,15 @@ fn chart(ui: &mut Ui, unit: Unit, bars: &[Bar], chosen: Span) -> Option<NaiveDat
             Unit::Month if bar.span.first.month() == 1 => bar.span.first.year().to_string(),
             Unit::Month => short_month(bar.span.first).to_owned(),
         };
-        ui.painter().text(
-            pos2(center, area.bottom()),
-            Align2::CENTER_BOTTOM,
-            label,
-            small.clone(),
-            if selected { theme::TEXT } else { theme::MUTED },
-        );
+        if (bars.len() - 1 - index).is_multiple_of(label_every) {
+            ui.painter().text(
+                pos2(center, area.bottom()),
+                Align2::CENTER_BOTTOM,
+                label,
+                small.clone(),
+                if selected { theme::TEXT } else { theme::MUTED },
+            );
+        }
         if response.has_focus() {
             let ring = Stroke::new(1.5, theme::TEXT);
             ui.painter()

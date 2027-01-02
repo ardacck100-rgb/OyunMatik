@@ -1,6 +1,6 @@
 //! Sol kenar çubuğu: ekranlar arasında geçiş.
 
-use eframe::egui::{Align, Layout, Panel, RichText, Ui};
+use eframe::egui::{Align, Layout, Panel, RichText, ScrollArea, Ui};
 
 use super::library::{Input, LibraryView};
 use super::theme;
@@ -30,25 +30,6 @@ pub fn show(
         .show(ui, |ui| {
             ui.label(RichText::new("Oyun Merkezi").font(theme::display(28.0)));
             ui.add_space(12.0);
-            if library.filters(ui, input.games, *screen == Screen::Library) {
-                *screen = Screen::Library;
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-            let selected = *screen == Screen::Journal;
-            if theme::nav_button(ui, selected, "Oyun günlüğü", None).clicked() {
-                *screen = Screen::Journal;
-            }
-            let selected = *screen == Screen::Statistics;
-            if theme::nav_button(ui, selected, "İstatistikler", None).clicked() {
-                *screen = Screen::Statistics;
-            }
-            let selected = *screen == Screen::Wishlist;
-            if theme::nav_button(ui, selected, "İstek listesi", Some(wish_count)).clicked() {
-                *screen = Screen::Wishlist;
-            }
-
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 let selected = *screen == Screen::Settings;
                 if theme::nav_button(ui, selected, "Ayarlar", None).clicked() {
@@ -64,6 +45,32 @@ pub fn show(
                     let text = format!("{} bu bilgisayarda bulunamadı", launcher.source.label());
                     ui.label(RichText::new(text).small().color(theme::MUTED));
                 }
+                ui.add_space(8.0);
+                // Küçük pencerede listeler Ayarlar'ın üstüne taşmasın, kaysın.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        if library.filters(ui, input.games, *screen == Screen::Library) {
+                            *screen = Screen::Library;
+                        }
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        let selected = *screen == Screen::Journal;
+                        if theme::nav_button(ui, selected, "Oyun günlüğü", None).clicked() {
+                            *screen = Screen::Journal;
+                        }
+                        let selected = *screen == Screen::Statistics;
+                        if theme::nav_button(ui, selected, "İstatistikler", None).clicked() {
+                            *screen = Screen::Statistics;
+                        }
+                        let selected = *screen == Screen::Wishlist;
+                        if theme::nav_button(ui, selected, "İstek listesi", Some(wish_count))
+                            .clicked()
+                        {
+                            *screen = Screen::Wishlist;
+                        }
+                    });
+                });
             });
         });
 }

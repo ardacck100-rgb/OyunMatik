@@ -1,8 +1,8 @@
 # Oyun Merkezi
 
-Windows ve Linux için oyun kütüphanesi. Steam ve Epic Games'teki oyunlarınızı tek rafta toplar, kayıtlarınızı
-yedekler, ne kadar oynadığınızı tutar ve istek listenizdeki indirimleri haber verir. Arayüzü
-Türkçedir.
+Windows ve Linux için oyun kütüphanesi. Farklı mağazalardan kurduğunuz oyunları tek rafta toplar,
+kayıtlarınızı yedekler, ne kadar oynadığınızı tutar ve istek listenizdeki indirimleri haber verir.
+Arayüzü Türkçedir.
 
 **[Son sürümü indir](https://github.com/ardacck100-rgb/OyunMatik/releases/latest)** (Windows için
 `OyunMerkezi.exe`, Linux için `OyunMerkezi-x86_64.AppImage`; 64 bit)
@@ -11,14 +11,17 @@ Türkçedir.
 
 ## Neler yapar?
 
-- **Kütüphane:** Kurulu Steam ve Epic oyunlarını kendiliğinden bulur, kapaklarını indirir. Diğer
-  oyunları elle eklersiniz.
+- **Kütüphane:** Steam, Epic Games, GOG, Ubisoft Connect, EA app ve Riot Games ile kurulmuş oyunları
+  kendiliğinden bulur, kapaklarını indirir. Diğer oyunları elle eklersiniz.
 - **Kayıt yedekleri:** Oyun kapanınca kayıtlarınızın tarihli bir kopyasını alır. İstediğiniz tarihe
-  geri dönebilirsiniz.
+  geri dönebilirsiniz. Yedekler ikinci bir diske ya da klasöre de kopyalanabilir.
 - **Oyun günlüğü:** Oynama sürenizi kaydeder; her oyun için not ve ekran görüntüsü saklar.
+- **İstatistikler:** Haftalık ve aylık oynama sürenizi, en çok oynadığınız oyunları gösterir.
 - **İndirim takibi:** İstek listenizdeki oyun hedef fiyatınıza inince bildirim gönderir.
 
 ![Oyun günlüğü ekranı: gün gün oynanan oyunlar, notlar ve süreler](docs/gunluk.png)
+
+![İstatistik ekranı: haftalık oynama süreleri ve en çok oynanan oyunlar](docs/istatistikler.png)
 
 ## Kurulum
 
@@ -56,13 +59,18 @@ kalması gerekir. Çıkmak için tepsi simgesine sağ tıklayın. Ayarlar'daki "
   günlükleri kalır.
 - Kapak bulunamazsa kutuda oyunun adı yazar. "Kapağı değiştir" ile kendi görselinizi seçebilirsiniz.
 
+- Ubisoft ve EA oyununu Steam'den ya da Epic'ten aldıysanız oyun yalnızca o mağazanın altında görünür.
+  Elle eklediğiniz bir oyun da ikinci kez eklenmez.
+- GOG ve EA oyunları kendi dosyalarından, Ubisoft ve Riot oyunları istemcileri üzerinden başlatılır.
+
 **Kendi launcher'ı olan oyunlar:** "Oyun ekle"ye basıp launcher'ın `.exe` dosyasını seçin. Oyun başka
 bir klasörde kuruluysa "Oyunun klasörü"nü de seçin. Süre o zaman yalnızca oyun açıkken işler, açık
 kalan launcher sayılmaz.
 
-**Linux'ta:** Epic oyunları [Heroic Games Launcher](https://heroicgameslauncher.com) ile kurulduysa
-bulunur ve Heroic ile açılır. Elle eklediğiniz `.exe` dosyaları Wine ile çalıştırılır; Wine'ın kurulu
-olması gerekir. Proton oyunlarının kayıtları da aranır.
+**Linux'ta:** Epic ve GOG oyunları [Heroic Games Launcher](https://heroicgameslauncher.com) ile
+kurulduysa bulunur ve Heroic ile açılır. Ubisoft, EA ve Riot oyunları yalnızca Windows'ta aranır.
+Elle eklediğiniz `.exe` dosyaları Wine ile çalıştırılır; Wine'ın kurulu olması gerekir. Proton
+oyunlarının kayıtları da aranır.
 
 ### Kayıt yedekleri
 
@@ -78,24 +86,31 @@ olması gerekir. Proton oyunlarının kayıtları da aranır.
   seçtiğiniz yedekle aynı olur, yani yedekte olmayan dosyalar silinir.
 - Steam Cloud kullanan bir oyunda geri yüklemeden sonra Steam hangi dosyaların kalacağını sorarsa bu
   bilgisayardakileri seçin.
-- Yedekler aynı bilgisayarda durur; disk bozulmasına karşı korumaz. Sıradan klasörler oldukları için
-  başka bir diske kopyalayabilirsiniz.
+- Yedekler oyunla aynı bilgisayarda durur. Disk bozulmasına karşı Ayarlar'daki "Yedeklerin ikinci
+  kopyası" bölümünden harici diskte ya da OneDrive gibi eşitlenen bir yerde klasör seçin. Disk takılı
+  değilse kopyalama takılınca sürer. Yedeği programdan silerseniz kopyası da silinir. Asıl yedek
+  bozulursa geri yükleme kopyadan yapılır.
 - Yalnızca internetten oynanan oyunlarda karakteriniz oyunun sunucusunda durur, yedeklenemez.
 
 ### Oyun günlüğü
 
-- Bir dakikadan kısa açılışlar ve bilgisayarın uykuda geçirdiği süre sayılmaz. Steam'deki eski
-  süreler aktarılmaz.
+- Bir dakikadan kısa açılışlar ve bilgisayarın uykuda geçirdiği süre sayılmaz.
+- Steam'in önceden saydığı süre oyunun toplamında görünür. Steam bunu gün gün tutmadığı için günlükte ve
+  haftalık, aylık grafiklerde yalnızca Oyun Merkezi'nin kaydettiği süre yer alır.
 - Ekran görüntüsünü dosyadan seçebilir, pencereye sürükleyebilir ya da sistemin ekran görüntüsü aracıyla
   panoya alıp `Ctrl+V` ile yapıştırabilirsiniz. Program görüntünün kopyasını saklar.
 - Gece yarısını geçen oturum, başladığı güne yazılır.
 
 ### İndirim takibi
 
-- Ayarlar'a bir [IsThereAnyDeal API anahtarı](https://isthereanydeal.com/apps/my/) girmeniz gerekir.
-  Site Ocak 2027 itibarıyla yeni anahtar vermiyor; eskiden alınmış anahtarlar çalışır.
-- Fiyatlar Türkiye için 6 saatte bir alınır. TL fiyatı olmayan oyun, mağazanın kendi para birimiyle
-  gösterilir; kur çevrilmez. Hedef fiyat yalnızca aynı para birimiyle karşılaştırılır.
+- Steam fiyatları için bir şey yapmanız gerekmez. Diğer mağazaların fiyatlarını da görmek için Ayarlar'a
+  bir [IsThereAnyDeal API anahtarı](https://isthereanydeal.com/apps/my/) girin. Site Ocak 2027
+  itibarıyla yeni anahtar vermiyor; eskiden alınmış anahtarlar çalışır.
+- Anahtar, girdikten sonra eklediğiniz oyunlar için kullanılır. Daha önce eklediklerinizi bütün
+  mağazalarda izlemek için listeden çıkarıp yeniden ekleyin.
+- Fiyatlar Türkiye için 6 saatte bir alınır. Steam Türkiye'de dolar kullanır. TL fiyatı olmayan
+  oyun, mağazanın kendi para birimiyle gösterilir; kur çevrilmez. Hedef fiyat yalnızca aynı para
+  birimiyle karşılaştırılır.
 - Aynı fiyat için bir kez bildirim gelir. Fiyat daha da düşerse ya da indirim bitip yeniden başlarsa
   tekrar gelir.
 
@@ -118,10 +133,10 @@ Her şey bilgisayarınızda durur: Windows'ta `%LOCALAPPDATA%\OyunMerkezi`, Linu
 
 Program yalnızca şu yerlere bağlanır:
 
-- **Steam ve Epic:** Kapaklar için. Epic'te kapağı bulunamayan ve elle eklenen oyunların adı Steam
-  mağazasında aranır.
-- **IsThereAnyDeal:** Anahtar girdiyseniz fiyatlar için. Anahtarınız veritabanında şifrelenmeden
-  saklanır ve yalnızca bu siteye gönderilir.
+- **Steam ve Epic:** Kapaklar ve Steam fiyatları için. Steam dışındaki oyunların adı, kapağı başka
+  yerde bulunamazsa Steam mağazasında aranır.
+- **IsThereAnyDeal:** Anahtar girdiyseniz diğer mağazaların fiyatları için. Anahtarınız
+  veritabanında şifrelenmeden saklanır ve yalnızca bu siteye gönderilir.
 - **GitHub:** Yeni sürüm için.
 
 ## Geliştirme
@@ -145,14 +160,15 @@ Her gönderimde GitHub Actions programı Windows'ta ve Linux'ta test edip derler
 1. `Cargo.toml` içindeki `version` değerini yükseltip `cargo check` çalıştırın (`Cargo.lock` da
    güncellenir). `SURUM_NOTLARI.md` dosyasına bu sürümde değişenleri yazıp gönderin.
 2. GitHub'da "Draft a new release" sayfasını açın. Sürüm numarasıyla etiket oluşturun (örneğin
-   `v0.6.1`), hedef olarak kodun bulunduğu dalı seçin, "Set as a pre-release" kutusunu işaretleyip
+   `v0.7.1`), hedef olarak kodun bulunduğu dalı seçin, "Set as a pre-release" kutusunu işaretleyip
    yayımlayın.
 
 GitHub Actions programı derleyip sürüme ekler ve ön sürümü asıl sürüme çevirir; kurulu kopyalar onu
-bundan sonra görür. Etiketi `git push origin v0.6.1` ile göndermek de aynı işi yapar.
+bundan sonra görür. Etiketi `git push origin v0.7.1` ile göndermek de aynı işi yapar.
 
 ## Teşekkür
 
-Fiyat verileri [IsThereAnyDeal](https://isthereanydeal.com)'den alınır. Arayüzde SIL Open Font License
-ile dağıtılan Barlow yazı tipi kullanılır (`assets/fonts/OFL.txt`). Bu proje Steam, Epic Games ve
-IsThereAnyDeal ile bağlantılı değildir. Oyun adları ve kapakları sahiplerine aittir.
+Fiyat verileri Steam mağazasından ve [IsThereAnyDeal](https://isthereanydeal.com)'den alınır.
+Arayüzde SIL Open Font License ile dağıtılan Barlow yazı tipi kullanılır (`assets/fonts/OFL.txt`).
+Bu proje adı geçen mağazalarla ve IsThereAnyDeal ile bağlantılı değildir. Oyun adları ve kapakları
+sahiplerine aittir.

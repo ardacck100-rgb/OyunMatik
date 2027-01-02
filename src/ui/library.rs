@@ -249,10 +249,12 @@ impl LibraryView {
     fn toolbar(&mut self, ui: &mut Ui, input: &Input<'_>, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
+            // Dar pencerede sağdaki düğmelere yer kalır.
+            let width = (ui.available_width() - 270.0).clamp(80.0, 260.0);
             let search = ui.add(
                 TextEdit::singleline(&mut self.search)
                     .hint_text("Oyun ara")
-                    .desired_width(260.0)
+                    .desired_width(width)
                     .margin(Margin::symmetric(10, 7)),
             );
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
