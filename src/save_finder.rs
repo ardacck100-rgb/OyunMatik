@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::backup::COPIES_FOLDER;
 use crate::db::{Game, Source};
 use crate::folders;
 use crate::platform::stores;
@@ -308,6 +309,9 @@ fn changed_files(
 }
 
 fn is_skipped(folder: &str) -> bool {
+    if folder == COPIES_FOLDER {
+        return true;
+    }
     let folder = fold(folder);
     SKIPPED_NAMES.contains(&folder.as_str())
         || SKIPPED_WORDS.iter().any(|word| folder.contains(word))

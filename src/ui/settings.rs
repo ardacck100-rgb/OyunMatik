@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    Button, CentralPanel, Checkbox, Frame, Label, Margin, ProgressBar, RichText, ScrollArea,
-    TextEdit, Ui,
+    Button, CentralPanel, Checkbox, Color32, Frame, Label, Margin, ProgressBar, RichText,
+    ScrollArea, TextEdit, Ui,
 };
 
 use super::theme;
 use crate::platform;
 use crate::update::{self, Release};
+use crate::worker::{Copies, CopyProblem};
 
 pub enum Action {
     SetAutostart(bool),
@@ -21,6 +22,10 @@ pub enum Action {
     /// İndirilen sürümü kurup yeniden başlatır.
     InstallUpdate(PathBuf),
     OpenReleases,
+    /// Yedeklerin ikinci kez kopyalanacağı klasörü seçtirir.
+    PickCopyDir,
+    StopCopies,
+    OpenFolder(PathBuf),
 }
 
 /// Program güncellemesinin durumu.
@@ -54,16 +59,21 @@ pub struct SettingsView {
     saved_key: String,
     pub autostart: bool,
     pub update: UpdateState,
+    /// Yedeklerin ikinci kez kopyalandığı klasör
+    pub copy_dir: Option<PathBuf>,
+    pub copies: Option<Copies>,
 }
 
 impl SettingsView {
-    pub fn new(saved_key: Option<String>, autostart: bool) -> Self {
+    pub fn new(saved_key: Option<String>, autostart: bool, copy_dir: Option<PathBuf>) -> Self {
         let saved_key = saved_key.unwrap_or_default();
         Self {
             key: saved_key.clone(),
             saved_key,
             autostart,
             update: UpdateState::Checking,
+            copy_dir,
+            copies: None,
         }
     }
 
@@ -99,6 +109,9 @@ impl SettingsView {
                     "Pencere açılmaz; Oyun Merkezi tepside başlar. Böylece kayıtlar yedeklenir ve \
                      fiyatlar izlenir.",
                 );
+
+                ui.add_space(24.0);
+                self.show_copies(ui, &mut action);
 
                 ui.add_space(24.0);
                 let label =
@@ -138,6 +151,42 @@ impl SettingsView {
             });
         });
         action
+    }
+
+    fn show_copies(&self, ui: &mut Ui, action: &mut Option<Action>) {
+        ui.label(RichText::new("Yedeklerin ikinci kopyası").font(theme::bold(16.0)));
+        hint(
+            ui,
+            "Kayıt yedekleri oyunla aynı bilgisayarda durur; disk bozulursa onlar da gider. \
+             Harici diskte ya da OneDrive gibi eşitlenen bir yerde klasör seçerseniz her yedek \
+             oraya da kopyalanır.",
+        );
+        let Some(dir) = &self.copy_dir else {
+            if ui.button("Klasör seç").clicked() {
+                *action = Some(Action::PickCopyDir);
+            }
+            return;
+        };
+        ui.add(Label::new(dir.to_string_lossy()).wrap());
+        let (text, color) = match &self.copies {
+            None => ("Bakılıyor…".to_owned(), theme::MUTED),
+            Some(copies) => copies_text(copies),
+        };
+        ui.label(RichText::new(text).color(color));
+        ui.horizontal(|ui| {
+            if ui.button("Değiştir").clicked() {
+                *action = Some(Action::PickCopyDir);
+            }
+            if ui.button("Klasörü aç").clicked() {
+                *action = Some(Action::OpenFolder(dir.clone()));
+            }
+            let stop = ui
+                .button("Kopyalamayı durdur")
+                .on_hover_text("Alınmış kopyalar silinmez");
+            if stop.clicked() {
+                *action = Some(Action::StopCopies);
+            }
+        });
     }
 
     fn show_update(&self, ui: &mut Ui, action: &mut Option<Action>) {
@@ -191,6 +240,27 @@ impl SettingsView {
                 });
             }
         }
+    }
+}
+
+fn copies_text(copies: &Copies) -> (String, Color32) {
+    let Copies { total, copied, .. } = copies;
+    match &copies.problem {
+        Some(CopyProblem::Missing) => (
+            "Klasöre şu anda ulaşılamıyor. Disk takılınca kopyalama kendiliğinden sürer."
+                .to_owned(),
+            theme::AMBER,
+        ),
+        Some(CopyProblem::Failed(error)) => (
+            format!("{copied}/{total} yedek kopyalandı. Kalanlar kopyalanamadı: {error}."),
+            theme::DANGER,
+        ),
+        None if *total == 0 => (
+            "Henüz yedek yok. İlk yedek alınınca buraya da kopyalanır.".to_owned(),
+            theme::MUTED,
+        ),
+        None if copied < total => (format!("Kopyalanıyor: {copied}/{total}"), theme::MUTED),
+        None => (format!("{total} yedeğin hepsi kopyalandı."), theme::MUTED),
     }
 }
 

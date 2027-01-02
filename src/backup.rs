@@ -13,6 +13,8 @@ use std::time::{Duration, SystemTime};
 /// Kopyalama sürerken kullanılan uzantı. Yarım kalan yedek bu adla kalır ve
 /// bir sonraki yedekte temizlenir.
 const PARTIAL: &str = "yarim";
+/// İkinci kopyaların, kullanıcının seçtiği klasörde konduğu klasör
+pub const COPIES_FOLDER: &str = "Oyun Merkezi yedekleri";
 /// Oyun kapanırken dosyalar kısa süre kilitli kalabilir.
 const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -140,6 +142,26 @@ pub fn create(source: &Path, game_dir: &Path, stamp: &str) -> Result<(PathBuf, S
         .expect("sayaç bitmez");
     fs::rename(&partial, &target).map_err(|e| failed("oluşturulamadı", &target, &e))?;
     Ok((target, snapshot))
+}
+
+/// Alınmış bir yedeği `target` adıyla başka bir yere kopyalar. Yarım kalan kopya
+/// bu adı almaz; `target` varsa kopya tamdır.
+pub fn duplicate(backup: &Path, target: &Path) -> Result<(), String> {
+    let parent = target.parent().unwrap_or(target);
+    fs::create_dir_all(parent).map_err(|e| failed("oluşturulamadı", parent, &e))?;
+    remove_partials(parent);
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let partial = parent.join(format!("{name}.{PARTIAL}"));
+    let result = copy_consistently(backup, &partial).and_then(|(_, complete)| {
+        if !complete {
+            return Err(format!("{} tam kopyalanamadı", backup.display()));
+        }
+        fs::rename(&partial, target).map_err(|e| failed("oluşturulamadı", target, &e))
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    result
 }
 
 /// Klasörü kopyalar; kopyalama sırasında kaynak değişmediyse `true` döner.

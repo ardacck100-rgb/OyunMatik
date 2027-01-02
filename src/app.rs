@@ -37,7 +37,7 @@ use crate::ui::sidebar::{self, Screen};
 use crate::ui::theme;
 use crate::ui::viewer;
 use crate::update::{self, Installed};
-use crate::worker::{self, Job, Progress, Worker};
+use crate::worker::{self, Copies, CopyProblem, Job, Progress, Worker};
 
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 /// Kurulu oyunların kendiliğinden yeniden taranma aralığı.
@@ -191,6 +191,8 @@ impl App {
         }
         let db = databases.ui;
         let key = db.setting(prices::API_KEY).unwrap_or_default();
+        let copy_dir = db.setting(worker::COPY_DIR).unwrap_or_default();
+        let copy_dir = copy_dir.map(PathBuf::from);
         let mut app = Self {
             db,
             data_dir,
@@ -211,7 +213,7 @@ impl App {
             journal_view: JournalView::new(),
             viewed: None,
             deals: DealsView::new(),
-            settings: SettingsView::new(key, autostart::is_enabled()),
+            settings: SettingsView::new(key, autostart::is_enabled(), copy_dir),
             wishes: Vec::new(),
             price_checks,
             checking_prices: false,
@@ -239,6 +241,7 @@ impl App {
         app.reload_journal();
         app.reload_wishes();
         app.start_scan(ctx, false);
+        app.copy_backups();
         app
     }
 
@@ -334,6 +337,59 @@ impl App {
         }
     }
 
+    fn copy_backups(&self) {
+        let _ = self.worker.queue().send(Job::Copy);
+    }
+
+    fn show_copies(&mut self, copies: Option<Copies>) {
+        let previous = std::mem::replace(&mut self.settings.copies, copies);
+        let problem = |copies: &Option<Copies>| match copies.as_ref()?.problem.as_ref()? {
+            CopyProblem::Failed(error) => Some(error.clone()),
+            CopyProblem::Missing => None,
+        };
+        let new = problem(&self.settings.copies);
+        if let Some(error) = new.filter(|error| Some(error) != problem(&previous).as_ref()) {
+            self.error(format!("Yedekler ikinci klasöre kopyalanamadı. {error}."));
+        }
+    }
+
+    fn pick_copy_dir(&mut self, frame: &eframe::Frame) {
+        let mut picker = rfd::FileDialog::new()
+            .set_title("Yedeklerin kopyalanacağı klasörü seç")
+            .set_parent(frame);
+        if let Some(dir) = self.settings.copy_dir.as_deref().filter(|dir| dir.is_dir()) {
+            picker = picker.set_directory(dir);
+        }
+        let Some(dir) = picker.pick_folder() else {
+            return;
+        };
+        let save_dirs: Vec<&Path> = self
+            .games
+            .iter()
+            .filter_map(|game| game.save_dir.as_deref())
+            .collect();
+        match folders::check_copy_dir(&dir, &self.data_dir, &save_dirs) {
+            Ok(()) => self.set_copy_dir(Some(dir)),
+            Err(problem) => self.error(problem),
+        }
+    }
+
+    fn set_copy_dir(&mut self, dir: Option<PathBuf>) {
+        let result = match &dir {
+            Some(dir) => self
+                .db
+                .set_setting(worker::COPY_DIR, &dir.to_string_lossy()),
+            None => self.db.delete_setting(worker::COPY_DIR),
+        };
+        if let Err(error) = result {
+            self.error(error.to_string());
+            return;
+        }
+        self.settings.copy_dir = dir;
+        self.settings.copies = None;
+        self.copy_backups();
+    }
+
     fn fetch_covers(&self) {
         // İş parçacığı uygulama kapanana kadar yaşar.
         let _ = self.cover_fetcher.send(());
@@ -406,6 +462,7 @@ impl App {
                     self.notify(title, &text, Screen::Library);
                 }
             }
+            Event::Backup(Progress::Copies(copies)) => self.show_copies(copies),
             Event::Prices(update) => self.handle_prices(update),
             Event::Update(progress) => self.handle_update(progress, ctx),
             Event::Closed(game_id) => self.search_after_closing(game_id),
@@ -421,7 +478,11 @@ impl App {
                 problems,
             } => self.add_screenshots(game_id, &stored, &problems),
             Event::CoverFetched => self.reload(),
-            Event::AutoScan => self.start_scan(ctx, true),
+            Event::AutoScan => {
+                self.start_scan(ctx, true);
+                // İkinci klasörün diski yeni takılmış olabilir.
+                self.copy_backups();
+            }
             Event::Info(text) => self.info(text),
             Event::Error(text) => self.error(text),
             Event::ShowWindow => self.show_window(ctx),
@@ -541,8 +602,11 @@ impl App {
         }
     }
 
-    fn run_settings(&mut self, action: settings::Action, ctx: &Context) {
+    fn run_settings(&mut self, action: settings::Action, ctx: &Context, frame: &eframe::Frame) {
         match action {
+            settings::Action::PickCopyDir => self.pick_copy_dir(frame),
+            settings::Action::StopCopies => self.set_copy_dir(None),
+            settings::Action::OpenFolder(dir) => self.open_folder(dir),
             settings::Action::SetAutostart(enabled) => {
                 if let Err(error) = autostart::set_enabled(enabled) {
                     self.error(format!("Başlangıç ayarı değiştirilemedi: {error}"));
@@ -1519,7 +1583,7 @@ impl eframe::App for App {
             self.run_deals(action);
         }
         if let Some(action) = settings_action {
-            self.run_settings(action, &ctx);
+            self.run_settings(action, &ctx, frame);
         }
         self.show_viewer(&ctx);
         self.show_dialog(&ctx, frame);

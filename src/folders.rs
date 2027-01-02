@@ -101,6 +101,22 @@ pub fn check_save_dir(dir: &Path, install_dir: &Path, data_dir: &Path) -> Result
     ))
 }
 
+/// Yedeklerin ikinci kopyası bu klasöre konabilir mi?
+pub fn check_copy_dir(dir: &Path, data_dir: &Path, save_dirs: &[&Path]) -> Result<(), String> {
+    if contains(data_dir, dir) {
+        return Err(
+            "Yedekler zaten bu klasörde. Başka bir diskte ya da eşitlenen bir klasör seçin."
+                .to_owned(),
+        );
+    }
+    if save_dirs.iter().any(|save_dir| contains(save_dir, dir)) {
+        return Err(
+            "Bu klasör bir oyunun kayıt klasörü. Kopyalar için başka bir klasör seçin.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +151,14 @@ mod tests {
         ] {
             assert!(!check(&bad), "{}", bad.display());
         }
+    }
+
+    #[test]
+    fn copies_stay_out_of_backups_and_saves() {
+        let (data, save) = (path("/veri/OyunMerkezi"), path("/veri/Kayıt"));
+        let check = |dir: &str| check_copy_dir(&path(dir), &data, &[&save]).is_ok();
+        assert!(check("/harici") && check("/veri"));
+        assert!(!check("/veri/oyunmerkezi/yedekler") && !check("/veri/Kayıt/alt"));
     }
 
     #[test]

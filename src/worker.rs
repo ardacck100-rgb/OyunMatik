@@ -4,10 +4,10 @@
 //! kapanırken başladığı işi bitirir.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 
-use crate::backup::{self, Snapshot};
+use crate::backup::{self, COPIES_FOLDER, Snapshot};
 use crate::db::{self, Backup, BackupKind, Db, Game};
 use crate::monitor::{self, Matcher};
 use crate::text::{folder_stamp, format_date};
@@ -15,17 +15,52 @@ use crate::text::{folder_stamp, format_date};
 /// Oyun başına tutulan otomatik yedek sayısı. Elle alınanlar ve geri yükleme
 /// öncesi yedekler kendiliğinden silinmez.
 pub const KEPT_AUTO_BACKUPS: usize = 10;
+/// Yedeklerin ikinci kez kopyalandığı klasörü tutan ayarın adı
+pub const COPY_DIR: &str = "backup_copy_dir";
 
 pub enum Job {
-    Backup { game_id: i64, kind: BackupKind },
-    Restore { game_id: i64, backup_id: i64 },
-    Delete { game_id: i64, backup_id: i64 },
+    Backup {
+        game_id: i64,
+        kind: BackupKind,
+    },
+    Restore {
+        game_id: i64,
+        backup_id: i64,
+    },
+    Delete {
+        game_id: i64,
+        backup_id: i64,
+    },
+    /// İkinci klasörde eksik olan yedekleri kopyalar.
+    Copy,
     Stop,
 }
 
 pub enum Progress {
-    Started { game_id: i64 },
-    Finished { game_id: i64, outcome: Outcome },
+    Started {
+        game_id: i64,
+    },
+    Finished {
+        game_id: i64,
+        outcome: Outcome,
+    },
+    /// `None`: ikinci klasör seçilmemiş.
+    Copies(Option<Copies>),
+}
+
+/// İkinci klasördeki kopyaların durumu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Copies {
+    pub total: usize,
+    pub copied: usize,
+    pub problem: Option<CopyProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CopyProblem {
+    /// Klasöre şu anda ulaşılamıyor; disk takılı olmayabilir.
+    Missing,
+    Failed(String),
 }
 
 pub enum Outcome {
@@ -64,9 +99,34 @@ impl Worker {
 }
 
 fn run(store: &Store, queue: &Receiver<Job>, report: &impl Fn(Progress)) {
-    for job in queue {
+    // Kopyalar tek tek alınır; araya giren yedek, geri yükleme ya da çıkış beklemez.
+    let mut copying = false;
+    loop {
+        let job = if copying {
+            match queue.try_recv() {
+                Ok(job) => job,
+                Err(TryRecvError::Empty) => {
+                    let state = store.copy_next();
+                    copying = state
+                        .as_ref()
+                        .is_some_and(|s| s.problem.is_none() && s.copied < s.total);
+                    report(Progress::Copies(state));
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => break,
+            }
+        } else {
+            match queue.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
         let (game_id, work): (i64, Box<dyn Fn() -> Result<Outcome, String>>) = match job {
             Job::Stop => break,
+            Job::Copy => {
+                copying = true;
+                continue;
+            }
             Job::Backup { game_id, kind } => {
                 (game_id, Box::new(move || store.backup(game_id, kind)))
             }
@@ -80,6 +140,7 @@ fn run(store: &Store, queue: &Receiver<Job>, report: &impl Fn(Progress)) {
         report(Progress::Started { game_id });
         let outcome = work().unwrap_or_else(Outcome::Failed);
         report(Progress::Finished { game_id, outcome });
+        copying = true;
     }
 }
 
@@ -180,15 +241,18 @@ impl Store {
         }
 
         // Eksik bir yedek, sağlam kaydın yerine geçmemeli.
-        let intact = Snapshot::read(&backup.path)?.is_some_and(|snapshot| {
-            snapshot.file_count() == backup.file_count && snapshot.size() == backup.size_bytes
-        });
-        if !intact {
+        let is_intact = |path: &PathBuf| {
+            Snapshot::read(path).ok().flatten().is_some_and(|snapshot| {
+                snapshot.file_count() == backup.file_count && snapshot.size() == backup.size_bytes
+            })
+        };
+        let places = [Some(backup.path.clone()), self.copy_path(&backup)];
+        let Some(source) = places.into_iter().flatten().find(is_intact) else {
             return Err(format!(
                 "Geri yüklenmedi: {} klasöründeki yedek eksik ya da değiştirilmiş.",
                 backup.path.display()
             ));
-        }
+        };
 
         let current = Snapshot::read(save_dir)
             .map_err(|e| format!("Geri yüklenmedi, kayıtlara dokunulmadı. {e}."))?;
@@ -202,7 +266,7 @@ impl Store {
             _ => None,
         };
 
-        match (backup::restore(&backup.path, save_dir), safety) {
+        match (backup::restore(&source, save_dir), safety) {
             (Ok(()), _) => Ok(Outcome::Done(format!(
                 "{name} kayıtları {} tarihine döndürüldü",
                 format_date(backup.created_at)
@@ -220,6 +284,47 @@ impl Store {
         }
     }
 
+    /// Kullanıcının kopyalar için seçtiği klasör
+    fn copy_dir(&self) -> Option<PathBuf> {
+        let dir = self.db.setting(COPY_DIR).ok()??;
+        Some(PathBuf::from(dir))
+    }
+
+    /// Yedeğin ikinci klasördeki yeri; orada henüz olmayabilir.
+    fn copy_path(&self, backup: &Backup) -> Option<PathBuf> {
+        let inner = backup.path.strip_prefix(&self.backups_dir).ok()?;
+        Some(self.copy_dir()?.join(COPIES_FOLDER).join(inner))
+    }
+
+    /// Eksik olan en yeni yedeği kopyalar. İkinci klasör seçilmemişse `None` döner.
+    fn copy_next(&self) -> Option<Copies> {
+        let dir = self.copy_dir()?;
+        let backups = self.db.backups().unwrap_or_default();
+        let present = backups.iter().filter(|backup| backup.path.is_dir());
+        let pairs: Vec<_> = present
+            .filter_map(|backup| Some((&backup.path, self.copy_path(backup)?)))
+            .collect();
+        let mut state = Copies {
+            total: pairs.len(),
+            ..Copies::default()
+        };
+        // Seçilen klasör oluşturulmaz: disk takılı değilse yerine boş klasör açılırdı.
+        if !dir.is_dir() {
+            state.problem = Some(CopyProblem::Missing);
+            return Some(state);
+        }
+        let missing: Vec<_> = pairs.iter().filter(|(_, copy)| !copy.is_dir()).collect();
+        state.copied = pairs.len() - missing.len();
+        if let Some((backup, copy)) = missing.first() {
+            match backup::duplicate(backup, copy) {
+                Ok(()) => state.copied += 1,
+                Err(_) if !dir.is_dir() => state.problem = Some(CopyProblem::Missing),
+                Err(error) => state.problem = Some(CopyProblem::Failed(error)),
+            }
+        }
+        Some(state)
+    }
+
     fn find(&self, backup_id: i64) -> Result<Backup, String> {
         let backups = self.db.backups().map_err(|e| e.to_string())?;
         backups
@@ -234,6 +339,10 @@ impl Store {
     }
 
     fn remove(&self, backup: &Backup) -> Result<(), String> {
+        // Ulaşılamayan ya da silinemeyen ikinci kopya, silmeyi engellemez.
+        if let Some(copy) = self.copy_path(backup).filter(|copy| copy.is_dir()) {
+            let _ = std::fs::remove_dir_all(copy);
+        }
         // Veritabanı bozulsa bile yedek klasörünün dışında bir şey silinmez.
         if backup.path.starts_with(&self.backups_dir) && backup.path.exists() {
             std::fs::remove_dir_all(&backup.path)
@@ -347,6 +456,43 @@ mod tests {
 
         s.store.delete(backup.id).unwrap();
         assert!(s.backups().is_empty() && !backup.path.exists());
+    }
+
+    #[test]
+    fn second_copies_catch_up_and_rescue_a_lost_backup() {
+        let s = setup();
+        assert_eq!(s.store.copy_next(), None);
+        s.save("bir");
+        s.auto();
+        s.save("iki, daha uzun");
+        s.auto();
+        let usb = s.saves.with_file_name("usb");
+        let dir = usb.to_string_lossy();
+        s.store.db.set_setting(COPY_DIR, &dir).unwrap();
+        let state = s.store.copy_next().unwrap();
+        assert_eq!((state.copied, state.total), (0, 2));
+        assert_eq!(state.problem, Some(CopyProblem::Missing));
+        assert!(!usb.exists());
+
+        fs::create_dir(&usb).unwrap();
+        for copied in [1, 2, 2] {
+            let state = s.store.copy_next().unwrap();
+            assert_eq!((state.copied, state.problem), (copied, None));
+        }
+        let old = s.backups()[1].clone();
+        let copy = s.store.copy_path(&old).unwrap();
+        assert!(copy.starts_with(usb.join(COPIES_FOLDER)));
+        assert_eq!(fs::read_to_string(copy.join("a.sav")).unwrap(), "bir");
+
+        // Asıl yedek kaybolursa kopyadan dönülür.
+        fs::remove_dir_all(&old.path).unwrap();
+        s.store.restore(s.game, old.id).unwrap();
+        assert_eq!(s.saved(), "bir");
+
+        s.store.delete(old.id).unwrap();
+        assert!(!copy.exists());
+        // Oyunun klasörü ve diğer kopyalar durur.
+        assert_eq!(fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
     }
 
     /// Dosya okunabilir ama yazılamaz biçimde başka program tarafından açık.
