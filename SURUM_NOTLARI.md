@@ -1,0 +1,5 @@
+- İndirim takibi artık API anahtarı istemiyor: fiyatlar doğrudan Steam mağazasından geliyor. Diğer mağazaların fiyatları için IsThereAnyDeal anahtarı hâlâ gerekli.
+- Kayıt yedekleri, Ayarlar'da seçeceğiniz ikinci bir klasöre de kopyalanabiliyor: harici disk ya da OneDrive klasörü gibi.
+- Steam'in önceden saydığı oynama süreleri görünüyor.
+- Yeni "İstatistikler" ekranı: haftalık ve aylık oynama süresi, en çok oynanan oyunlar.
+- GOG, Ubisoft Connect, EA app ve Riot Games oyunları kendiliğinden bulunuyor. Linux'ta Heroic ile kurulan GOG oyunları da listeleniyor.
