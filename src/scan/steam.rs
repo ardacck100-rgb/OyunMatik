@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::{FoundGame, SourceScan, files_matching, vdf};
+use super::{FoundGame, SourceScan, StoreTime, files_matching, vdf};
 use crate::db::Source;
 use crate::platform::stores::{self, store_path};
 
@@ -16,6 +16,11 @@ const STEAMWORKS_REDISTRIBUTABLES: u32 = 228_980;
 const STATE_FULLY_INSTALLED: u32 = 4;
 /// Yalnızca Proton gibi, oyunları çalıştıran araçlarda bulunan dosya
 const TOOL_MANIFEST: &str = "toolmanifest.vdf";
+/// Steam'in 64 bitlik hesap numaralarının başladığı sayı; `userdata` klasörleri
+/// bu çıkarılmış hâliyle adlandırılır.
+const ACCOUNT_BASE: u64 = 76_561_197_960_265_728;
+/// Steam, hiç açılmamış oyunlara 1970'ten kalma tarihler yazabiliyor.
+const STEAM_RELEASED: i64 = 1_063_000_000;
 
 pub fn scan() -> SourceScan {
     match find_steam() {
@@ -62,7 +67,64 @@ fn scan_root(root: &Path) -> SourceScan {
             }
         }
     }
+    scan.times = play_times(root);
     scan
+}
+
+/// Bu bilgisayarda en son kullanılan hesabın oyun süreleri. Dosya Steam'in kendi
+/// kullanımı içindir; okunamazsa oyunlar yine listelenir.
+fn play_times(root: &Path) -> Vec<StoreTime> {
+    let Some(config) = last_account_config(root) else {
+        return Vec::new();
+    };
+    let path = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"];
+    let apps = path.iter().try_fold(&config, |block, key| block.block(key));
+    let apps = apps.map(|apps| apps.0.as_slice()).unwrap_or_default();
+    apps.iter()
+        .filter_map(|(id, app)| {
+            let vdf::Value::Block(app) = app else {
+                return None;
+            };
+            let number = |key: &str| app.text(key)?.parse::<i64>().ok();
+            let minutes = number("Playtime").filter(|minutes| *minutes > 0)?;
+            Some(StoreTime {
+                source_id: id.clone(),
+                seconds: minutes.checked_mul(60)?,
+                last_played: number("LastPlayed").filter(|time| *time > STEAM_RELEASED),
+            })
+        })
+        .collect()
+}
+
+fn last_account_config(root: &Path) -> Option<vdf::Block> {
+    let read = |file: &Path| {
+        let bytes = std::fs::read(file).ok()?;
+        vdf::parse(&String::from_utf8_lossy(&bytes)).ok()
+    };
+    let config = |account: &str| {
+        let userdata = root.join("userdata").join(account);
+        userdata.join("config").join("localconfig.vdf")
+    };
+    let users = read(&root.join("config").join("loginusers.vdf"));
+    let recent = users.as_ref().and_then(|users| {
+        let mut users = users.block("users")?.0.iter();
+        users.find_map(|(id, user)| match user {
+            vdf::Value::Block(user) if user.text("MostRecent") == Some("1") => {
+                Some(id.parse::<u64>().ok()?.checked_sub(ACCOUNT_BASE)?)
+            }
+            _ => None,
+        })
+    });
+    if let Some(account) = recent {
+        return read(&config(&account.to_string()));
+    }
+    // Hesap listesi yoksa en son yazılan ayar dosyası kullanılır.
+    let accounts = std::fs::read_dir(root.join("userdata")).ok()?.flatten();
+    let files = accounts.map(|entry| config(&entry.file_name().to_string_lossy()));
+    let newest = files
+        .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file)))
+        .max()?;
+    read(&newest.1)
 }
 
 /// Steam'in kendi klasörü ile kullanıcının eklediği diğer kitaplıklar.
@@ -139,14 +201,13 @@ fn read_manifest(root: &Path, steamapps: &Path, file: &Path) -> Result<Option<Fo
         source_id: app_id.to_string(),
         name: name.trim().to_owned(),
         install_dir,
-        exe_path: None,
-        launch_uri: format!("steam://rungameid/{app_id}"),
+        launch_uri: Some(format!("steam://rungameid/{app_id}")),
         size_bytes: app
             .text("SizeOnDisk")
             .and_then(|size| size.parse().ok())
             .filter(|size| *size > 0),
         cover_path: find_cover(root, app_id),
-        cover_url: None,
+        ..FoundGame::default()
     }))
 }
 
@@ -239,10 +300,60 @@ mod tests {
         );
         let names: Vec<_> = scan.games.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(names, ["Hades", "Portal 2"]);
-        assert_eq!(scan.games[1].launch_uri, "steam://rungameid/620");
+        assert_eq!(
+            scan.games[1].launch_uri.as_deref(),
+            Some("steam://rungameid/620")
+        );
         assert_eq!(scan.games[1].size_bytes, Some(2048));
         assert_eq!(scan.games[1].cover_path.as_deref(), Some(cover.as_path()));
         assert_eq!(scan.games[0].cover_path, None);
+    }
+
+    #[test]
+    fn reads_play_times_of_the_last_account() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        add_game(root, 620, "Portal 2", 4);
+        let config = |account: &str, apps: &str| {
+            write(
+                &root
+                    .join("userdata")
+                    .join(account)
+                    .join("config/localconfig.vdf"),
+                &format!(
+                    "\"UserLocalConfigStore\" {{ \"Software\" {{ \"Valve\" {{ \"steam\" {{ \"Apps\" {{ {apps} }} }} }} }} }}"
+                ),
+            );
+        };
+        config("5", "\"620\" { \"Playtime\" \"999\" }");
+        config(
+            "7",
+            "\"620\" { \"LastPlayed\" \"1700000000\" \"Playtime\" \"90\" }
+             \"400\" { \"LastPlayed\" \"86400\" \"Playtime\" \"5\" }
+             \"10\" { \"LastPlayed\" \"0\" }",
+        );
+        write(
+            &root.join("config/loginusers.vdf"),
+            "\"users\" { \"76561197960265733\" { \"MostRecent\" \"0\" }
+                         \"76561197960265735\" { \"mostrecent\" \"1\" } }",
+        );
+        let time = |id: &str, seconds, last_played| StoreTime {
+            source_id: id.into(),
+            seconds,
+            last_played,
+        };
+        let expected = [
+            time("620", 5400, Some(1_700_000_000)),
+            time("400", 300, None),
+        ];
+        assert_eq!(scan_root(root).times, expected);
+
+        fs::remove_file(root.join("config/loginusers.vdf")).unwrap();
+        assert!(!scan_root(root).times.is_empty());
+        write(&root.join("userdata/7/config/localconfig.vdf"), "\"yarım");
+        write(&root.join("userdata/5/config/localconfig.vdf"), "\"yarım");
+        let scan = scan_root(root);
+        assert!(scan.times.is_empty() && scan.complete && scan.games.len() == 1);
     }
 
     #[test]

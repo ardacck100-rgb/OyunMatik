@@ -91,10 +91,11 @@ fn read_manifest(file: &Path) -> Result<Option<FoundGame>, String> {
         name: name.to_owned(),
         exe_path: text("LaunchExecutable").map(|exe| install_dir.join(store_path(exe))),
         install_dir,
-        launch_uri: format!("com.epicgames.launcher://apps/{app}?action=launch&silent=true"),
+        launch_uri: Some(format!(
+            "com.epicgames.launcher://apps/{app}?action=launch&silent=true"
+        )),
         size_bytes: json["InstallSize"].as_u64().filter(|size| *size > 0),
-        cover_path: None,
-        cover_url: None,
+        ..FoundGame::default()
     }))
 }
 
@@ -210,8 +211,8 @@ mod tests {
             Some(install.join("bin").join("AlanWake2.exe").as_path())
         );
         assert_eq!(
-            game.launch_uri,
-            "com.epicgames.launcher://apps/ns%3Aitem%3Aabc123?action=launch&silent=true"
+            game.launch_uri.as_deref(),
+            Some("com.epicgames.launcher://apps/ns%3Aitem%3Aabc123?action=launch&silent=true")
         );
 
         fs::write(temp.path().join("6.item"), "{ yarım").unwrap();

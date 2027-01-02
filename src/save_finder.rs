@@ -184,9 +184,9 @@ fn prefix_dirs(game: &Game) -> Vec<PathBuf> {
             let steamapps = game.install_dir.parent()?.parent()?;
             Some(steamapps.join("compatdata").join(app))
         }),
-        Source::Epic => heroic::app_name(game.launch_uri.as_deref())
-            .and_then(|app| heroic::wine_prefix(&stores::heroic_dirs(), app)),
-        Source::Manual => None,
+        Source::Epic | Source::Gog => heroic::app_name(game.launch_uri.as_deref())
+            .and_then(|app| heroic::wine_prefix(&stores::heroic_roots(), app)),
+        Source::Ubisoft | Source::Ea | Source::Riot | Source::Manual => None,
     };
     let Some(prefix) = prefix else {
         return Vec::new();
@@ -204,7 +204,11 @@ fn prefix_dirs(game: &Game) -> Vec<PathBuf> {
 /// Kayıt klasöründe geçebilecek adlar: oyunun, klasörünün ve dosyasının adı.
 fn names(game: &Game) -> Vec<String> {
     let folder = game.install_dir.file_name();
-    let exe = game.exe_path.as_deref().and_then(Path::file_stem);
+    let exe = game
+        .exe_path
+        .as_deref()
+        .filter(|_| !game.starts_in_client());
+    let exe = exe.and_then(Path::file_stem);
     let others = [folder, exe].into_iter().flatten();
     let mut names = vec![compact(&game.name)];
     names.extend(others.map(|name| compact(&name.to_string_lossy())));

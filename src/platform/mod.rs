@@ -26,6 +26,22 @@ pub enum TrayEvent {
     Quit,
 }
 
+/// Windows sistem kaydındaki bir anahtar ve metin değerleri
+#[derive(Debug, Default)]
+pub struct Record {
+    pub name: String,
+    pub values: Vec<(String, String)>,
+}
+
+impl Record {
+    /// Boş değerler yok sayılır; adlarda büyük/küçük harf ayrılmaz.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        let mut values = self.values.iter();
+        let (_, value) = values.find(|(name, _)| name.eq_ignore_ascii_case(key))?;
+        Some(value.trim()).filter(|value| !value.is_empty())
+    }
+}
+
 /// O anda çalışan programlar
 #[derive(Debug, Default)]
 pub struct Running {

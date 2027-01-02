@@ -44,8 +44,9 @@ impl Matcher {
             }
         }
         let mut exes = Vec::new();
-        // Klasörü ayrıca seçilen oyunda açık kalan launcher oyun sayılmaz.
-        if let (Some(exe), None) = (&game.exe_path, game.separate_dir()) {
+        // Oyunun klasöründe olmayan, açık kalan launcher oyun sayılmaz.
+        let separate = game.starts_in_client() || game.separate_dir().is_some();
+        if let Some(exe) = game.exe_path.as_ref().filter(|_| !separate) {
             exes.push(lower(exe));
             exes.extend(exe.canonicalize().ok().as_deref().map(lower));
         }

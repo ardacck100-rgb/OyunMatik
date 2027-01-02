@@ -155,7 +155,7 @@ impl JournalView {
         let caption = match self.period {
             Period::Week => "Son 7 günde oynadığınız süre",
             Period::Month => "Son 30 günde oynadığınız süre",
-            Period::All => "Toplam oynadığınız süre",
+            Period::All => "Toplam oynadığınız süre (Steam'in saydıklarıyla)",
         };
         ui.label(RichText::new(caption).color(theme::MUTED));
         let text = if total == 0 {
@@ -166,32 +166,37 @@ impl JournalView {
         ui.label(RichText::new(text).font(theme::display(34.0)));
         ui.add_space(8.0);
 
-        let longest = ranking.first().map_or(1, |(_, seconds)| *seconds).max(1);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (game, seconds) in ranking.into_iter().take(TOP_GAMES) {
-                let duration = format_duration(seconds);
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(duration).small());
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                game_link(ui, game, 15.0, action);
-                            });
-                        });
-                    });
-                    let size = vec2(ui.available_width(), 6.0);
-                    let (track, _) = ui.allocate_exact_size(size, Sense::hover());
-                    let share = seconds as f32 / longest as f32;
-                    let bar = vec2((track.width() * share).max(6.0), track.height());
-                    let bar = Rect::from_min_size(track.min, bar);
-                    let radius = CornerRadius::same(3);
-                    ui.painter().rect_filled(track, radius, theme::SHELF);
-                    ui.painter().rect_filled(bar, radius, theme::MUTED);
-                });
-                ui.add_space(4.0);
-            }
+            ranking_rows(ui, &ranking, action);
         });
+    }
+}
+
+/// Oyunlar ve en uzununa oranla çizilen süreleri.
+pub(super) fn ranking_rows(ui: &mut Ui, ranking: &[(&Game, i64)], action: &mut Option<Action>) {
+    let longest = ranking.first().map_or(1, |(_, seconds)| *seconds).max(1);
+    for (game, seconds) in ranking.iter().take(TOP_GAMES) {
+        let duration = format_duration(*seconds);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(duration).small());
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        game_link(ui, game, 15.0, action);
+                    });
+                });
+            });
+            let size = vec2(ui.available_width(), 6.0);
+            let (track, _) = ui.allocate_exact_size(size, Sense::hover());
+            let share = *seconds as f32 / longest as f32;
+            let bar = vec2((track.width() * share).max(6.0), track.height());
+            let bar = Rect::from_min_size(track.min, bar);
+            let radius = CornerRadius::same(3);
+            ui.painter().rect_filled(track, radius, theme::SURFACE);
+            ui.painter().rect_filled(bar, radius, theme::MUTED);
+        });
+        ui.add_space(4.0);
     }
 }
 

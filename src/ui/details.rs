@@ -84,10 +84,17 @@ fn header(
                 let size = format!("Diskte {}", format_size(size));
                 ui.label(RichText::new(size).color(theme::MUTED));
             }
-            if let Some(played) = input.journal.playtime(game.id) {
-                ui.label(format!("{} oynandı", format_duration(played.seconds)));
-                if !running {
-                    let last = format!("Son oynama: {}", format_date(played.last_played));
+            if let Some(played) = input.journal.total(game.id) {
+                let label = ui.label(format!("{} oynandı", format_duration(played.seconds)));
+                if played.from_store {
+                    label.on_hover_text(format!(
+                        "{} bu oyunu Oyun Merkezi'nden önce de saymış. Gün gün döküm yalnızca \
+                         Oyun Merkezi'nin kaydettiği süreyi gösterir.",
+                        game.source.label()
+                    ));
+                }
+                if let Some(last) = played.last_played.filter(|_| !running) {
+                    let last = format!("Son oynama: {}", format_date(last));
                     let last = RichText::new(last).small().color(theme::MUTED);
                     ui.add(Label::new(last).wrap());
                 }

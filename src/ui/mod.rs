@@ -6,5 +6,6 @@ pub mod journal;
 pub mod library;
 pub mod settings;
 pub mod sidebar;
+pub mod statistics;
 pub mod theme;
 pub mod viewer;

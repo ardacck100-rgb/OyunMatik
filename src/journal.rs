@@ -1,6 +1,6 @@
 //! Oyun günlüğü: oynama süreleri, notlar ve ekran görüntüleri.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::NaiveDate;
@@ -42,6 +42,22 @@ pub struct Playtime {
     pub last_played: i64,
 }
 
+/// Mağazanın saydığı süre; Oyun Merkezi'nden önce oynananı da kapsar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StorePlaytime {
+    pub seconds: i64,
+    pub last_played: Option<i64>,
+}
+
+/// Mağazanın ve Oyun Merkezi'nin saydığı sürelerin uzun olanı. İkisi aynı
+/// oturumları saydığı için toplanmaz.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Total {
+    pub seconds: i64,
+    pub last_played: Option<i64>,
+    pub from_store: bool,
+}
+
 /// Bir oyunun bir gündeki bütün kayıtları, eskiden yeniye.
 #[derive(Debug, Default)]
 pub struct Entry {
@@ -67,6 +83,7 @@ pub struct Journal {
     pub screenshots: Vec<Screenshot>,
     pub days: Vec<Day>,
     playtimes: HashMap<i64, Playtime>,
+    store_times: HashMap<i64, StorePlaytime>,
 }
 
 impl Journal {
@@ -115,28 +132,77 @@ impl Journal {
             screenshots,
             days,
             playtimes,
+            store_times: HashMap::new(),
         }
     }
 
+    pub fn with_store_times(mut self, times: HashMap<i64, StorePlaytime>) -> Self {
+        self.store_times = times;
+        self
+    }
+
+    pub fn total(&self, game_id: i64) -> Option<Total> {
+        let own = self.playtime(game_id);
+        let store = self.store_times.get(&game_id);
+        let own_seconds = own.map_or(0, |own| own.seconds);
+        let store_seconds = store.map_or(0, |store| store.seconds);
+        (own.is_some() || store.is_some()).then(|| Total {
+            seconds: own_seconds.max(store_seconds),
+            last_played: own
+                .map(|own| own.last_played)
+                .max(store.and_then(|store| store.last_played)),
+            from_store: store_seconds > own_seconds,
+        })
+    }
+
+    /// Yalnızca Oyun Merkezi'nin saydığı süre
     pub fn playtime(&self, game_id: i64) -> Option<Playtime> {
         self.playtimes.get(&game_id).copied()
     }
 
     /// Verilen günden bu yana en çok oynanandan aza doğru oyunlar ve süreleri.
+    /// Gün verilmezse mağazaların saydığı eski süreler de katılır.
     pub fn most_played(&self, since: Option<NaiveDate>) -> Vec<(i64, i64)> {
+        match since {
+            Some(since) => self.played_between(since, NaiveDate::MAX),
+            None => {
+                let games: HashSet<i64> = self
+                    .playtimes
+                    .keys()
+                    .chain(self.store_times.keys())
+                    .copied()
+                    .collect();
+                ranked(
+                    games
+                        .into_iter()
+                        .filter_map(|id| Some((id, self.total(id)?.seconds))),
+                )
+            }
+        }
+    }
+
+    /// İki gün arasında (ikisi de dahil) oynanan oyunlar ve süreleri.
+    pub fn played_between(&self, first: NaiveDate, last: NaiveDate) -> Vec<(i64, i64)> {
         let mut totals: HashMap<i64, i64> = HashMap::new();
         for day in &self.days {
-            if since.is_some_and(|since| day.date < since) {
+            if day.date < first {
                 break;
+            }
+            if day.date > last {
+                continue;
             }
             for entry in day.entries.iter().filter(|entry| entry.seconds > 0) {
                 *totals.entry(entry.game_id).or_default() += entry.seconds;
             }
         }
-        let mut totals: Vec<_> = totals.into_iter().collect();
-        totals.sort_by_key(|(game_id, seconds)| (std::cmp::Reverse(*seconds), *game_id));
-        totals
+        ranked(totals)
     }
+}
+
+fn ranked(totals: impl IntoIterator<Item = (i64, i64)>) -> Vec<(i64, i64)> {
+    let mut totals: Vec<_> = totals.into_iter().collect();
+    totals.sort_by_key(|(game_id, seconds)| (std::cmp::Reverse(*seconds), *game_id));
+    totals
 }
 
 #[cfg(test)]
@@ -179,6 +245,8 @@ mod tests {
             journal.most_played(date.checked_sub_days(Days::new(1))),
             [(1, 5200), (2, 100)]
         );
+        let before = date.pred_opt().unwrap();
+        assert_eq!(journal.played_between(before, before), [(1, 5000)]);
         let total = journal.playtime(1).unwrap();
         assert_eq!((total.seconds, total.last_played), (5200, today + 200));
         assert_eq!(journal.playtime(9), None);

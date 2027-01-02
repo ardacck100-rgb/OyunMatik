@@ -15,7 +15,7 @@ use eframe::egui::{
 use crate::artwork;
 use crate::backup::{self, Snapshot};
 use crate::covers;
-use crate::db::{self, Backup, BackupKind, Db, DbError, Game, SyncSummary, Wish};
+use crate::db::{self, Backup, BackupKind, Db, DbError, Game, Source, SyncSummary, Wish};
 use crate::events::{Event, Events};
 use crate::folders;
 use crate::images::Images;
@@ -34,6 +34,7 @@ use crate::ui::journal::{self, JournalView};
 use crate::ui::library::{Action, Input, LauncherState, LibraryView};
 use crate::ui::settings::{self, SettingsView, UpdateState};
 use crate::ui::sidebar::{self, Screen};
+use crate::ui::statistics::StatisticsView;
 use crate::ui::theme;
 use crate::ui::viewer;
 use crate::update::{self, Installed};
@@ -83,6 +84,7 @@ pub struct App {
     quiet_scan: bool,
     screen: Screen,
     journal_view: JournalView,
+    statistics: StatisticsView,
     /// Büyük gösterilen ekran görüntüsü
     viewed: Option<i64>,
     deals: DealsView,
@@ -211,6 +213,7 @@ impl App {
             quiet_scan: false,
             screen: Screen::Library,
             journal_view: JournalView::new(),
+            statistics: StatisticsView::new(),
             viewed: None,
             deals: DealsView::new(),
             settings: SettingsView::new(key, autostart::is_enabled(), copy_dir),
@@ -317,6 +320,8 @@ impl App {
         match self.db.apply_scans(&scans) {
             Ok(summary) => {
                 self.reload();
+                // Mağazaların saydığı süreler de yenilenir.
+                self.reload_journal();
                 self.fetch_covers();
                 if self.quiet_scan {
                     if summary != SyncSummary::default() {
@@ -997,7 +1002,7 @@ impl App {
                 backup.source_dir.display()
             ));
         }
-        if game.launch_uri.is_some() {
+        if game.source != Source::Manual {
             warnings.push(format!(
                 "Bulut kaydı açıksa {} oyunu açarken hangi kaydın kullanılacağını sorabilir. \
                  Bu bilgisayardaki kaydı seçin.",
@@ -1553,6 +1558,10 @@ impl eframe::App for App {
                     let images = &mut self.images;
                     let view = &mut self.journal_view;
                     journal_action = view.show(ui, &self.games, &self.journal, images);
+                }
+                Screen::Statistics => {
+                    let view = &mut self.statistics;
+                    journal_action = view.show(ui, &self.games, &self.journal);
                 }
                 Screen::Wishlist => {
                     let input = deals::Input {

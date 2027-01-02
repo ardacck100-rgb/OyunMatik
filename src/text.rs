@@ -74,6 +74,37 @@ pub fn format_day(date: NaiveDate, today: NaiveDate) -> String {
     format!("{} {month} {}, {weekday}", date.day(), date.year())
 }
 
+/// "28 Ara"
+pub fn format_short_date(date: NaiveDate) -> String {
+    format!("{} {}", date.day(), short_month(date))
+}
+
+/// "Ara"
+pub fn short_month(date: NaiveDate) -> &'static str {
+    let month = MONTHS[date.month0() as usize];
+    month
+        .char_indices()
+        .nth(3)
+        .map_or(month, |(at, _)| &month[..at])
+}
+
+/// "Aralık 2026"
+pub fn format_month(date: NaiveDate) -> String {
+    format!("{} {}", MONTHS[date.month0() as usize], date.year())
+}
+
+/// "28 Aralık 2026 – 3 Ocak 2027"; ortak ay ve yıl bir kez yazılır.
+pub fn format_range(first: NaiveDate, last: NaiveDate) -> String {
+    let start = if first.year() != last.year() {
+        format!("{} {}", first.day(), format_month(first))
+    } else if first.month() != last.month() {
+        format!("{} {}", first.day(), MONTHS[first.month0() as usize])
+    } else {
+        first.day().to_string()
+    };
+    format!("{start} – {} {}", last.day(), format_month(last))
+}
+
 /// "2 sa 5 dk"
 pub fn format_duration(seconds: i64) -> String {
     match (seconds / 3600, seconds % 3600 / 60) {
@@ -138,6 +169,24 @@ mod tests {
         ] {
             assert_eq!(format_duration(seconds), text);
         }
+    }
+
+    #[test]
+    fn formats_ranges_without_repeating() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        for (first, last, text) in [
+            (
+                day(2026, 12, 28),
+                day(2027, 1, 3),
+                "28 Aralık 2026 – 3 Ocak 2027",
+            ),
+            (day(2027, 1, 25), day(2027, 2, 7), "25 Ocak – 7 Şubat 2027"),
+            (day(2027, 1, 4), day(2027, 1, 10), "4 – 10 Ocak 2027"),
+        ] {
+            assert_eq!(format_range(first, last), text);
+        }
+        assert_eq!(format_short_date(day(2027, 2, 3)), "3 Şub");
+        assert_eq!(format_short_date(day(2027, 5, 3)), "3 May");
     }
 
     #[test]

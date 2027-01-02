@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::folders;
+use crate::platform::Record;
 
 /// Steam'in kurulu olabileceği klasörler, en olasıdan başlayarak.
 pub fn steam_dirs() -> Vec<PathBuf> {
@@ -28,18 +29,31 @@ pub fn epic_data_dirs() -> Vec<PathBuf> {
 
 /// Heroic'in Epic kayıtlarını tuttuğu klasörler
 pub fn heroic_dirs() -> Vec<PathBuf> {
-    let records = "heroic/legendaryConfig/legendary";
-    let flatpak = ".var/app/com.heroicgameslauncher.hgl/config";
-    let config = folders::config_home();
-    [
-        config.as_ref().map(|dir| dir.join(records)),
-        folders::home().map(|home| home.join(flatpak).join(records)),
-        // Eski sürümler Legendary'nin kendi klasörünü kullanırdı.
-        config.as_ref().map(|dir| dir.join("legendary")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    let roots = heroic_roots().into_iter();
+    // Eski sürümler Legendary'nin kendi klasörünü kullanırdı.
+    let old = folders::config_home().map(|dir| dir.join("legendary"));
+    roots
+        .map(|root| root.join("legendaryConfig/legendary"))
+        .chain(old)
+        .collect()
+}
+
+/// Heroic'in ayar klasörleri
+pub fn heroic_roots() -> Vec<PathBuf> {
+    let flatpak = ".var/app/com.heroicgameslauncher.hgl/config/heroic";
+    let native = folders::config_home().map(|dir| dir.join("heroic"));
+    let flatpak = folders::home().map(|home| home.join(flatpak));
+    native.into_iter().chain(flatpak).collect()
+}
+
+/// Riot'un Linux istemcisi yoktur.
+pub fn riot_data_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Windows'un sistem kaydı; Linux'ta karşılığı yoktur.
+pub fn registry(_path: &str) -> Vec<Record> {
+    Vec::new()
 }
 
 pub fn store_path(raw: &str) -> PathBuf {

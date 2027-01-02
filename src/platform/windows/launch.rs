@@ -24,10 +24,14 @@ pub fn start(game: &Game) -> Result<(), String> {
         (None, None) => return Err(format!("{}: başlatılacak dosya belirtilmemiş.", game.name)),
     };
     result.map_err(|code| match (code, game.source) {
-        (SE_ERR_NOASSOC, Source::Steam | Source::Epic) => format!(
+        (SE_ERR_NOASSOC, source) if source != Source::Manual => format!(
             "{} başlatılamadı. {} istemcisinin kurulu olduğunu kontrol edin.",
             game.name,
             game.source.label()
+        ),
+        (SE_ERR_FNF | SE_ERR_PNF, source) if source != Source::Manual => format!(
+            "{} başlatılamadı. Oyun dosyası yerinde değil; kütüphaneyi yeniden tarayın.",
+            game.name
         ),
         (SE_ERR_FNF | SE_ERR_PNF, _) => format!(
             "{} başlatılamadı. Oyun dosyası yerinde değil; oyunu düzenleyip dosyayı yeniden seçin.",

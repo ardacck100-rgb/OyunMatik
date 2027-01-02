@@ -43,23 +43,27 @@ pub fn scan(dirs: &[PathBuf]) -> SourceScan {
     scan
 }
 
-/// `read_record`'un yazdığı başlatma adresindeki oyun adı
+pub fn launch_uri(app: &str, runner: &str) -> String {
+    format!("{LAUNCH}{}&runner={runner}", epic::percent_encode(app))
+}
+
+/// `launch_uri`'nin yazdığı adresteki oyun adı
 pub fn app_name(launch_uri: Option<&str>) -> Option<&str> {
     let rest = launch_uri?.strip_prefix(LAUNCH)?;
     rest.split('&').next()
 }
 
 /// Oyunun Wine klasörü. Heroic'in oyun ayarlarında yazar.
-pub fn wine_prefix(dirs: &[PathBuf], app: &str) -> Option<PathBuf> {
-    dirs.iter().find_map(|dir| {
-        let config = dir.parent()?.parent()?.join("GamesConfig");
+pub fn wine_prefix(roots: &[PathBuf], app: &str) -> Option<PathBuf> {
+    roots.iter().find_map(|root| {
+        let config = root.join("GamesConfig");
         let settings = read_json(&config.join(format!("{app}.json"))).ok()?;
         let prefix = settings[app]["winePrefix"].as_str()?;
         Some(store_path(prefix)).filter(|prefix| prefix.is_dir())
     })
 }
 
-fn read_json(file: &Path) -> Result<Value, String> {
+pub fn read_json(file: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
@@ -85,10 +89,10 @@ fn read_record(dir: &Path, app: &str, record: &Value) -> Option<FoundGame> {
         name: text("title").unwrap_or(app).to_owned(),
         exe_path: text("executable").map(|exe| install_dir.join(exe.replace('\\', "/"))),
         install_dir,
-        launch_uri: format!("{LAUNCH}{}&runner=legendary", epic::percent_encode(app)),
+        launch_uri: Some(launch_uri(app, "legendary")),
         size_bytes: record["install_size"].as_u64().filter(|size| *size > 0),
-        cover_path: None,
         cover_url,
+        ..FoundGame::default()
     })
 }
 
@@ -129,10 +133,10 @@ mod tests {
         let found = &found.games[0];
         assert_eq!(found.exe_path, Some(game.join("bin/AW2.exe")));
         assert_eq!(
-            found.launch_uri,
-            "heroic://launch?appName=abc&runner=legendary"
+            found.launch_uri.as_deref(),
+            Some("heroic://launch?appName=abc&runner=legendary")
         );
-        assert_eq!(app_name(Some(&found.launch_uri)), Some("abc"));
+        assert_eq!(app_name(found.launch_uri.as_deref()), Some("abc"));
         assert_eq!(app_name(Some("steam://rungameid/620")), None);
         assert_eq!(found.cover_url.as_deref(), Some("https://x/a.jpg"));
 
@@ -140,8 +144,9 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         let settings = json!({"abc": {"winePrefix": prefix}});
         fs::write(config.join("abc.json"), settings.to_string()).unwrap();
-        assert_eq!(wine_prefix(&dirs, "abc"), Some(prefix));
-        assert_eq!(wine_prefix(&dirs, "ek"), None);
+        let roots = [temp.path().join("heroic")];
+        assert_eq!(wine_prefix(&roots, "abc"), Some(prefix));
+        assert_eq!(wine_prefix(&roots, "ek"), None);
 
         fs::write(dir.join(INSTALLED), "{ yarım").unwrap();
         assert!(!scan(&dirs).complete);

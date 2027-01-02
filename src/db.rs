@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
-use crate::journal::{Journal, Note, Screenshot, Session};
+use crate::journal::{Journal, Note, Screenshot, Session, StorePlaytime};
 use crate::money::Money;
 use crate::scan::SourceScan;
 use crate::shops::{Catalog, Deal, GamePrices};
@@ -14,14 +14,32 @@ use crate::shops::{Catalog, Deal, GamePrices};
 pub enum Source {
     Steam,
     Epic,
+    Gog,
+    Ubisoft,
+    Ea,
+    Riot,
     Manual,
 }
 
 impl Source {
+    pub const ALL: [Self; 7] = [
+        Self::Steam,
+        Self::Epic,
+        Self::Gog,
+        Self::Ubisoft,
+        Self::Ea,
+        Self::Riot,
+        Self::Manual,
+    ];
+
     fn key(self) -> &'static str {
         match self {
             Self::Steam => "steam",
             Self::Epic => "epic",
+            Self::Gog => "gog",
+            Self::Ubisoft => "ubisoft",
+            Self::Ea => "ea",
+            Self::Riot => "riot",
             Self::Manual => "manual",
         }
     }
@@ -30,6 +48,10 @@ impl Source {
         match key {
             "steam" => Self::Steam,
             "epic" => Self::Epic,
+            "gog" => Self::Gog,
+            "ubisoft" => Self::Ubisoft,
+            "ea" => Self::Ea,
+            "riot" => Self::Riot,
             _ => Self::Manual,
         }
     }
@@ -38,6 +60,10 @@ impl Source {
         match self {
             Self::Steam => "Steam",
             Self::Epic => "Epic Games",
+            Self::Gog => "GOG",
+            Self::Ubisoft => "Ubisoft Connect",
+            Self::Ea => "EA app",
+            Self::Riot => "Riot Games",
             Self::Manual => "Elle eklendi",
         }
     }
@@ -71,6 +97,11 @@ impl Game {
             && !self.install_dir.as_os_str().is_empty()
             && launcher_dir != Some(&self.install_dir);
         separate.then_some(&self.install_dir)
+    }
+
+    /// Başlatılan dosya oyunun değil, mağazanın bütün oyunları için ortak mı?
+    pub fn starts_in_client(&self) -> bool {
+        self.source == Source::Riot
     }
 
     /// Steam oyununun numarası
@@ -428,16 +459,22 @@ impl Db {
             let source = scan.source.key();
             let before = installed_ids(&tx, source)?;
             for game in &scan.games {
+                if !matches!(scan.source, Source::Steam | Source::Epic)
+                    && !before.contains(&game.source_id)
+                    && already_added_by_hand(&tx, &game.install_dir)?
+                {
+                    continue;
+                }
                 tx.execute(
                     "INSERT INTO games (source, source_id, name, install_dir, exe_path,
                                         launch_uri, size_bytes, store_cover, added_at,
-                                        cover_url)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                        cover_url, launch_args)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                      ON CONFLICT (source, source_id) DO UPDATE SET
                         name = excluded.name, install_dir = excluded.install_dir,
                         exe_path = excluded.exe_path, launch_uri = excluded.launch_uri,
                         size_bytes = excluded.size_bytes, store_cover = excluded.store_cover,
-                        cover_url = excluded.cover_url,
+                        cover_url = excluded.cover_url, launch_args = excluded.launch_args,
                         installed = 1",
                     params![
                         source,
@@ -450,11 +487,19 @@ impl Db {
                         game.cover_path.as_deref().map(path_text),
                         now(),
                         game.cover_url,
+                        game.launch_args,
                     ],
                 )?;
                 if !before.contains(&game.source_id) {
                     summary.added += 1;
                 }
+            }
+            for time in &scan.times {
+                tx.execute(
+                    "UPDATE games SET store_seconds = ?3, store_played_at = ?4
+                     WHERE source = ?1 AND source_id = ?2",
+                    params![source, time.source_id, time.seconds, time.last_played],
+                )?;
             }
             if scan.complete {
                 for id in &before {
@@ -637,7 +682,21 @@ impl Db {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(Journal::new(self.sessions()?, notes, screenshots))
+        let store_times = self
+            .conn
+            .prepare(
+                "SELECT id, store_seconds, store_played_at FROM games
+                 WHERE store_seconds IS NOT NULL",
+            )?
+            .query_map([], |row| {
+                let time = StorePlaytime {
+                    seconds: row.get(1)?,
+                    last_played: row.get(2)?,
+                };
+                Ok((row.get(0)?, time))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Journal::new(self.sessions()?, notes, screenshots).with_store_times(store_times))
     }
 
     pub fn add_session(
@@ -938,6 +997,20 @@ fn installed_ids(conn: &Connection, source: &str) -> rusqlite::Result<Vec<String
         .collect()
 }
 
+/// Oyunu kullanıcı, mağazası desteklenmeden önce elle eklemiş olabilir; yedekleri
+/// ve günlüğü o kayıttadır. Aynı oyun rafta ikinci kez görünmez.
+fn already_added_by_hand(conn: &Connection, install_dir: &Path) -> rusqlite::Result<bool> {
+    let mut exes = conn.prepare("SELECT exe_path FROM games WHERE source = 'manual'")?;
+    let exes = exes
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let lower = |path: &Path| PathBuf::from(path_text(path).to_lowercase());
+    let dir = lower(install_dir);
+    Ok(exes
+        .iter()
+        .any(|exe| lower(Path::new(exe)).starts_with(&dir)))
+}
+
 fn duplicate_as_already_added(error: rusqlite::Error) -> DbError {
     match error.sqlite_error_code() {
         Some(ErrorCode::ConstraintViolation) => DbError::AlreadyAdded,
@@ -958,7 +1031,7 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::FoundGame;
+    use crate::scan::{FoundGame, StoreTime};
 
     fn memory() -> Db {
         Db::memory()
@@ -974,13 +1047,12 @@ mod tests {
                     source_id: (*id).into(),
                     name: format!("Oyun {id}"),
                     install_dir: "D:\\Oyun".into(),
-                    exe_path: None,
-                    launch_uri: format!("steam://rungameid/{id}"),
+                    launch_uri: Some(format!("steam://rungameid/{id}")),
                     size_bytes: Some(5),
-                    cover_path: None,
-                    cover_url: None,
+                    ..FoundGame::default()
                 })
                 .collect(),
+            times: vec![],
             warnings: vec![],
             complete,
         }
@@ -1116,6 +1188,53 @@ mod tests {
         assert!(db.add_session(8, 0, 1, 1).is_err());
         db.conn.execute("DELETE FROM games", []).unwrap();
         assert!(db.backups().unwrap().is_empty() && db.sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn store_times_count_when_longer_than_recorded_ones() {
+        let mut db = memory();
+        let mut found = scan(&["1", "2"], true);
+        let time = |id: &str, seconds| StoreTime {
+            source_id: id.into(),
+            seconds,
+            last_played: Some(50),
+        };
+        found.times = vec![time("1", 7200), time("2", 60), time("yok", 60)];
+        db.apply_scans(&[found]).unwrap();
+        let games = db.games().unwrap();
+        for game in &games {
+            db.add_session(game.id, 100, 1000, 900).unwrap();
+        }
+        let journal = db.journal().unwrap();
+        let total = |index: usize| journal.total(games[index].id).unwrap();
+        assert_eq!((total(0).seconds, total(0).last_played), (7200, Some(1000)));
+        assert!(total(0).from_store && !total(1).from_store);
+        assert_eq!(total(1).seconds, 900);
+        assert_eq!(journal.most_played(None)[0], (games[0].id, 7200));
+    }
+
+    #[test]
+    fn games_added_by_hand_are_not_listed_twice() {
+        let mut db = memory();
+        let dir = PathBuf::from(if cfg!(windows) {
+            "D:\\Witcher"
+        } else {
+            "/o/Witcher"
+        });
+        let manual = ManualGame {
+            name: "Witcher".into(),
+            exe_path: dir.join("bin").join("w.exe"),
+            ..ManualGame::default()
+        };
+        let id = db.add_manual(&manual).unwrap();
+        let mut found = scan(&["1"], true);
+        found.source = Source::Gog;
+        found.games[0].install_dir = path_text(&dir).to_uppercase().into();
+        let found = [found];
+        assert_eq!(db.apply_scans(&found).unwrap(), SyncSummary::default());
+        db.delete_manual(id).unwrap();
+        assert_eq!(db.apply_scans(&found).unwrap().added, 1);
+        assert_eq!(db.games().unwrap()[0].source, Source::Gog);
     }
 
     #[test]

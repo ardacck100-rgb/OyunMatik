@@ -21,6 +21,7 @@ mod save_finder;
 mod scan;
 mod screenshots;
 mod shops;
+mod stats;
 mod steam_store;
 mod text;
 mod ui;

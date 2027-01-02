@@ -26,7 +26,7 @@ pub fn start(game: &Game) -> Result<(), String> {
 
 fn start_in_store(game: &Game, uri: &str) -> Result<(), String> {
     let client = match game.source {
-        Source::Epic => "Heroic",
+        Source::Epic | Source::Gog => "Heroic",
         _ => game.source.label(),
     };
     let missing = || {

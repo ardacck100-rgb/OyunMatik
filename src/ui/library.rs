@@ -224,16 +224,16 @@ impl LibraryView {
     /// Kenar çubuğundaki listeler. Birine tıklanırsa `true` döner.
     pub fn filters(&mut self, ui: &mut Ui, games: &[Game], active: bool) -> bool {
         let mut chosen = false;
-        for filter in [
-            Filter::All,
-            Filter::From(Source::Steam),
-            Filter::From(Source::Epic),
-            Filter::From(Source::Manual),
-            Filter::NotInstalled,
-            Filter::Hidden,
-        ] {
+        let sources = Source::ALL.into_iter().map(Filter::From);
+        let filters = std::iter::once(Filter::All)
+            .chain(sources)
+            .chain([Filter::NotInstalled, Filter::Hidden]);
+        for filter in filters {
             let count = games.iter().filter(|g| filter.accepts(g)).count();
-            let optional = matches!(filter, Filter::NotInstalled | Filter::Hidden);
+            let optional = !matches!(
+                filter,
+                Filter::All | Filter::From(Source::Steam | Source::Epic | Source::Manual)
+            );
             if optional && count == 0 && self.filter != filter {
                 continue;
             }
@@ -273,7 +273,7 @@ impl LibraryView {
                 };
                 let rescan = ui
                     .add_enabled(!input.scanning, Button::new(label))
-                    .on_hover_text("Kurulu Steam ve Epic oyunlarını şimdi yeniden arar (F5)");
+                    .on_hover_text("Kurulu oyunları şimdi yeniden arar (F5)");
                 if rescan.clicked() {
                     *action = Some(Action::Rescan);
                 }
@@ -285,7 +285,7 @@ impl LibraryView {
         let (title, hint) = if input.games.is_empty() && input.scanning {
             (
                 "Oyunlar aranıyor",
-                "Steam ve Epic Games kitaplıkları taranıyor.".to_owned(),
+                "Oyun mağazalarının kayıtları taranıyor.".to_owned(),
             )
         } else if !self.search.trim().is_empty() {
             (
@@ -295,7 +295,7 @@ impl LibraryView {
         } else if self.filter == Filter::All {
             (
                 "Rafta henüz oyun yok",
-                "Steam veya Epic Games ile kurduğunuz oyunlar burada kendiliğinden görünür. \
+                "Steam ve Epic Games gibi mağazalardan kurduğunuz oyunlar burada kendiliğinden görünür. \
                  Başka yerden kurduklarınızı dosyasını seçerek ekleyebilirsiniz."
                     .to_owned(),
             )
@@ -463,6 +463,10 @@ pub(super) fn paint_box(ui: &Ui, rect: Rect, game: &Game, images: &mut Images) {
     let (fill, ink) = match game.source {
         Source::Steam => (Color32::from_rgb(0x2C, 0x67, 0x9E), Color32::WHITE),
         Source::Epic => (Color32::from_rgb(0xDD, 0xE3, 0xE3), theme::SIDE),
+        Source::Gog => (Color32::from_rgb(0x75, 0x46, 0x9B), Color32::WHITE),
+        Source::Ubisoft => (Color32::from_rgb(0x1E, 0x7F, 0x8C), Color32::WHITE),
+        Source::Ea => (Color32::from_rgb(0xB0, 0x56, 0x2A), Color32::WHITE),
+        Source::Riot => (Color32::from_rgb(0xA8, 0x2C, 0x3A), Color32::WHITE),
         Source::Manual => (Color32::from_rgb(0x35, 0x74, 0x5C), Color32::WHITE),
     };
     painter.rect_filled(

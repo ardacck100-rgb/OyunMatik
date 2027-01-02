@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use winreg::types::FromRegValue;
+
+use crate::platform::Record;
 
 /// Steam'in kurulu olabileceği klasörler, en olasıdan başlayarak.
 pub fn steam_dirs() -> Vec<PathBuf> {
@@ -42,6 +45,36 @@ pub fn epic_data_dirs() -> Vec<PathBuf> {
 /// Heroic'in Epic kayıtları; Windows'ta Epic'in kendi istemcisine bakılır.
 pub fn heroic_dirs() -> Vec<PathBuf> {
     Vec::new()
+}
+
+/// Heroic'in ayar klasörleri; Windows'ta mağazaların kendi kayıtlarına bakılır.
+pub fn heroic_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Riot Client'ın oyun kayıtlarını tuttuğu klasör
+pub fn riot_data_dir() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|dir| PathBuf::from(dir).join("Riot Games"))
+}
+
+/// `HKEY_LOCAL_MACHINE` altındaki anahtarın alt anahtarları ve metin değerleri.
+/// Anahtar yoksa boş döner.
+pub fn registry(path: &str) -> Vec<Record> {
+    let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(path) else {
+        return Vec::new();
+    };
+    key.enum_keys()
+        .flatten()
+        .filter_map(|name| {
+            let entry = key.open_subkey(&name).ok()?;
+            let values = entry
+                .enum_values()
+                .flatten()
+                .filter_map(|(name, value)| Some((name, String::from_reg_value(&value).ok()?)))
+                .collect();
+            Some(Record { name, values })
+        })
+        .collect()
 }
 
 /// Mağazalar yolları karışık eğik çizgilerle yazar; Windows biçimine çevirir.
